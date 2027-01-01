@@ -39,7 +39,8 @@ function harness({missing = false, frameApi = true, paused = false, national = f
         fire: name => events.get(name)(),
         replace: value => {current = value;},
         run: (force = false) => vm.runInNewContext(script + '(' + force + ')', context),
-        install: page => vm.runInNewContext(script + '(false,' + JSON.stringify(page) + ')', context)};
+        install: (page, quiet = false, session = 0) => vm.runInNewContext(
+            script + '(false,' + JSON.stringify(page) + ',' + quiet + ',' + session + ')', context)};
 }
 
 test('a navigation cannot restyle or report a frame from the previous station', () => {
@@ -72,6 +73,49 @@ test('a pending replay cannot accept a live page on the same channel', () => {
 
 test('a missing video stays in the loading state', () => {
     assert.equal(harness({missing: true}).run(), 'waiting');
+});
+
+test('a notice can replace the entire video element on a restricted CCTV programme', () => {
+    const h = harness({national: true, missing: true});
+    const url = 'https://tv.cctv.com/live/cctv8/index.shtml';
+    Object.assign(h.context.window.location, {
+        origin: 'https://tv.cctv.com', pathname: '/live/cctv8/', search: ''
+    });
+    assert.equal(h.install(url), null);
+    h.styles.set('player', {innerText: '由于播出安排，暂不提供在线播放'});
+    assert.equal(h.install(url).state, 'restricted');
+    assert.equal(h.install(url.replace('cctv8', 'cctv1')), null);
+    assert.equal(h.context.window.__ztvPlayer, undefined);
+    assert.equal(h.frames.length, 0);
+});
+
+test('a previous notice stays ambiguous even when the site temporarily removes the video', () => {
+    const h = frameHarness();
+    h.styles.get('player').innerText = '版权限制';
+    h.adapter.shift('cctv8', 0, false, 0, 3);
+    h.replace(null);
+    assert.equal(h.adapter.read(), null);
+    const report = h.install('https://tv.cctv.com/live/cctv13/index.shtml', false, 3);
+    assert.equal(report.state, 'pending');
+    assert.equal(report.previousNotice, true);
+});
+
+test('a late media event under the previous notice cannot uncover or start the new channel', () => {
+    const h = frameHarness();
+    h.styles.get('player').innerText = '版权限制';
+    h.adapter.shift('cctv8', 0, false, 0, 3);
+    h.fire('loadstart');
+    h.video.currentTime = 1;
+    h.present();
+    h.present();
+    assert.equal(h.messages.length, 0);
+    assert.equal(h.adapter.read().state, 'pending');
+    assert.equal(h.adapter.read().previousNotice, true);
+    h.video.paused = true;
+    h.adapter.read();
+    assert.equal(h.video.paused, true);
+    h.styles.get('player').innerText = '';
+    assert.equal(h.adapter.read().state, 'playing');
 });
 
 test('unpaused media with data does not uncover the player before a video frame', () => {
@@ -361,4 +405,164 @@ test('a detached media element reports no snapshot and forces adapter reinstalla
     const h = nationalPlayer();
     h.replace(null);
     assert.equal(h.adapter.read(), null);
+});
+
+function frameHarness(quiet = false) {
+    const h = harness({national: true});
+    const w = h.context.window;
+    const messages = [], loads = [];
+    Object.assign(w.location, {origin: 'https://tv.cctv.com', pathname: '/live/cctv13/', search: ''});
+    w.playerParas = {t: 'cctv13', st: ''};
+    w.createLivePlayer = params => loads.push({...params});
+    w.VeluneFrame = {postMessage: data => messages.push(data)};
+    h.styles.set('player', {innerText: ''});
+    h.video.currentTime = 0;
+    h.install(w.location.origin + '/live/cctv13/index.shtml', quiet, 2);
+    const present = (t = h.video.currentTime) => h.frames.shift()(0, {width: 1280, height: 720, mediaTime: t});
+    return {...h, w, adapter: w.__ztvPlayer, messages, present, loads};
+}
+
+test('audio and dropped frames do not uncover the video, two rendered frames can rescue a late callback', () => {
+    const h = frameHarness();
+    h.video.currentTime = 2;
+    assert.equal(h.adapter.read().state, 'pending');
+    h.video.getVideoPlaybackQuality = () => ({totalVideoFrames: 24, droppedVideoFrames: 23});
+    assert.equal(h.adapter.read().state, 'pending');
+    h.video.getVideoPlaybackQuality = () => ({totalVideoFrames: 26, droppedVideoFrames: 23});
+    assert.equal(h.adapter.read().state, 'playing');
+    assert.equal(h.messages.length, 0);
+});
+
+test('compositor can confirm the first frame before seeked, once per session', () => {
+    const h = frameHarness();
+    h.video.readyState = 1;
+    h.video.seeking = true;
+    h.present(3);
+    assert.equal(h.messages.length, 0);
+    assert.equal(h.adapter.read().state, 'pending');
+    h.present(0.04);
+    assert.equal(h.messages.length, 1);
+    assert.ok(h.messages[0].startsWith('2:'));
+    const frame = JSON.parse(h.messages[0].slice(2));
+    assert.equal(frame.channel, 'cctv13');
+    assert.equal(frame.state, 'playing');
+    assert.equal(frame.width, 1280);
+    h.fire('loadstart');
+    h.present();
+    assert.equal(h.messages.length, 1);
+});
+
+test('stale, detached, parked and restricted frames cannot send playback notifications', () => {
+    for (const interrupt of [
+        h => h.adapter.shift('cctv1', 0, false, 0, 4),
+        h => h.replace(null),
+        h => h.adapter.park(true),
+        h => h.styles.get('player').innerText = '版权限制',
+        h => h.video.videoWidth = 0
+    ]) {
+        const h = frameHarness();
+        interrupt(h);
+        h.present();
+        assert.equal(h.messages.length, 0);
+    }
+});
+
+test('a parked page resumes silently and waits for a new frame before releasing audio', () => {
+    const h = frameHarness(true);
+    h.present();
+    assert.ok(h.video.muted);
+    h.adapter.park(true);
+    assert.equal(h.video.paused, true);
+    assert.equal(h.adapter.resume(4), true);
+    assert.equal(h.adapter.read().state, 'pending');
+    assert.equal(h.video.muted, true);
+    h.present();
+    assert.equal(h.messages.length, 2);
+    assert.ok(h.messages[1].startsWith('4:'));
+    h.adapter.mute(false);
+    assert.equal(h.video.muted, false);
+    h.adapter.park(true);
+    h.styles.get('player').innerText = '由于播出安排';
+    assert.equal(h.adapter.resume(6), false);
+    assert.equal(h.video.paused, true);
+});
+
+test('a pending warm page can change channels only once its media has started loading', () => {
+    const h = frameHarness();
+    assert.equal(h.adapter.read().canSwitch, false);
+    h.fire('loadstart');
+    assert.equal(h.adapter.read().canSwitch, true);
+    assert.equal(h.adapter.read().state, 'pending');
+    assert.equal(h.adapter.shift('cctv1', 0, false, 0, 4), true);
+    assert.equal(h.adapter.read().canSwitch, false);
+    h.fire('loadstart');
+    h.present();
+    assert.equal(h.messages.length, 0);
+    h.present();
+    assert.equal(h.messages.length, 1);
+    assert.equal(JSON.parse(h.messages[0].slice(2)).channel, 'cctv1');
+});
+
+function bufferedReplay(ranges) {
+    const h = frameHarness();
+    h.styles.set('return_to_live_player', {style: {display: 'block'}});
+    h.video.currentTime = 65;
+    h.video.buffered = {length: ranges.length, start: i => ranges[i][0], end: i => ranges[i][1]};
+    h.present();
+    return h;
+}
+
+test('seeking in one buffered range uses the video directly and waits for seek completion', () => {
+    for (const seconds of [-30, 30]) {
+        const h = bufferedReplay([[5, 96]]);
+        const data = h.adapter.read();
+        assert.equal(data.before, 60000);
+        assert.equal(data.after, 31000);
+        assert.equal(h.adapter.shift('cctv13', 1792598400, true, seconds, 4), true);
+        assert.equal(h.loads.length, 0);
+        assert.equal(h.video.currentTime, 65 + seconds);
+        h.video.seeking = true;
+        assert.equal(h.adapter.read().state, 'pending');
+        assert.equal(h.frames.length, 0);
+        h.video.seeking = false;
+        h.adapter.read();
+        h.present();
+        assert.equal(h.adapter.read().localSeek, true);
+        assert.equal(h.adapter.read().state, 'playing');
+        h.fire('emptied');
+        assert.ok(!h.adapter.read().localSeek);
+    }
+});
+
+test('buffer holes, the live edge, another station and insufficient headroom use the provider', () => {
+    for (const [ranges, channel, live] of [
+        [[[1, 40], [47, 97]], 'cctv13', false],
+        [[[1, 65.02]], 'cctv13', false],
+        [[[1, 110]], 'cctv1', false],
+        [[[1, 110]], 'cctv13', true]
+    ]) {
+        const h = bufferedReplay(ranges);
+        if (live) h.styles.get('return_to_live_player').style.display = 'none';
+        assert.equal(h.adapter.shift(channel, 1792598400, true, -30, 4), true);
+        assert.equal(h.video.currentTime, 65);
+        assert.equal(h.loads.length, 1);
+        assert.ok(!h.adapter.read().localSeek);
+    }
+});
+
+test('the transition frame stays on screen until the host validates the target', () => {
+    const h = bufferedReplay([[4, 100]]);
+    let removed = 0, snapshots = 0;
+    h.context.document.createElement = () => ({
+        style: {}, getContext: () => ({drawImage: () => snapshots++}), remove: () => removed++
+    });
+    h.context.document.body.appendChild = () => {};
+    h.adapter.shift('cctv13', 1792598400, true, 30, 4);
+    assert.equal(snapshots, 1);
+    h.adapter.read();
+    h.present();
+    assert.equal(removed, 0);
+    h.adapter.reveal();
+    h.adapter.reveal();
+    assert.equal(removed, 1);
 });

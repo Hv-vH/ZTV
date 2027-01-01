@@ -19,18 +19,24 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import androidx.webkit.WebMessageCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collections;
 
 import tv.ztv.core.PlaybackWatchdog;
 import tv.ztv.core.PlaybackWatchdog.Decision;
 import tv.ztv.core.PlaybackWatchdog.Sample;
 import tv.ztv.core.PlaybackInfo;
 import tv.ztv.core.Tune;
+import tv.ztv.core.ReplayCursor;
 
 /** Owns one foreground WebView and a cancellable, independently timed playback session. */
 final class WebPlayer {
@@ -38,13 +44,15 @@ final class WebPlayer {
     interface Listener {
         void onStage(Stage stage);
         void onFrameInfo(PlaybackInfo info);
+        default void onControlsReady() {}
     }
 
-    private static final String TAG = "VelunePlayer";
+    private String tag = "VelunePlayer";
     private static final String READ = "window.__ztvPlayer ? window.__ztvPlayer.read() : null";
     private final FrameLayout surface;
     private final Listener listener;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ReplayCursor replayCursor = new ReplayCursor();
     private final PlaybackWatchdog guard = new PlaybackWatchdog();
     private final String adapter;
     private String install;
@@ -65,6 +73,12 @@ final class WebPlayer {
     private long firstShiftWait;
     private boolean shifting;
     private boolean rendererRecovery;
+    private boolean muted;
+    private boolean nativeMute;
+    private boolean pauseOnFrame;
+    private boolean allowBuffered;
+    private boolean parked;
+    private long position;
     private Stage stage;
     private PlaybackInfo info = PlaybackInfo.EMPTY;
     private String quality;
@@ -88,6 +102,13 @@ final class WebPlayer {
     private void createPage() {
         Context context = surface.getContext();
         page = new WebView(context);
+        if (tune.channel.isCctv() && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            WebViewCompat.setProfile(page, "CCTV");
+            if (BuildConfig.DEBUG) Log.d(tag, "using independent CCTV profile");
+        }
+        nativeMute = WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO);
+        muted = false;
+        silence();
         page.setBackgroundColor(Color.BLACK);
         page.setFocusable(false);
         page.setFocusableInTouchMode(false);
@@ -106,21 +127,32 @@ final class WebPlayer {
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setSupportZoom(false);
+        if (tune.channel.isCctv() && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(page, "VeluneFrame", Collections.singleton("https://tv.cctv.com"),
+                    (webView, message, origin, mainFrame, reply) -> {
+                        if (!mainFrame || webView != page || !foreground || ready || paused || !guard.accepts(token)
+                                || message.getType() != WebMessageCompat.TYPE_STRING
+                                || document == null || !document.matchesPage(webView.getUrl())) return;
+                        acceptFrame(message.getData());
+                    });
+        }
         page.setWebViewClient(new Client());
         page.setWebChromeClient(new WebChromeClient() {
             private final Bitmap poster = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
             @Override public Bitmap getDefaultVideoPoster() { return poster; }
         });
-        surface.addView(page, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        // The most recently verified page remains in front during another page's first draw.
+        surface.addView(page, 0, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
     private final class Client extends WebViewClient {
         @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
-            return request.isForMainFrame() && !tune.matchesPage(request.getUrl().toString());
+            return request.isForMainFrame() && (v != page || tune == null || !tune.matchesPage(request.getUrl().toString()));
         }
 
         @Override public boolean shouldOverrideUrlLoading(WebView v, String url) {
-            return !tune.matchesPage(url);
+            return v != page || tune == null || !tune.matchesPage(url);
         }
 
         @Override public void onPageStarted(WebView v, String url, Bitmap favicon) {
@@ -131,7 +163,7 @@ final class WebPlayer {
         }
 
         @Override public void onPageCommitVisible(WebView v, String url) {
-            if (v == page && tune.matchesPage(url)) schedule(0);
+            if (v == page && tune != null && tune.matchesPage(url)) schedule(0);
         }
 
         @Override public void onPageFinished(WebView v, String url) {
@@ -168,30 +200,36 @@ final class WebPlayer {
         }
     }
 
-    void play(Tune next) {
+    void play(Tune next, boolean jump, boolean pauseAfter) {
         foreground = true;
         rendererRecovery = false;
+        pauseOnFrame = pauseAfter;
+        if (jump && shifting && guard.accepts(token) && next.sameProgram(tune)
+                && next.position == tune.position) return;
+        long seconds = jump && canSeekLocally(next) ? (next.position - resumable().position) / 1000 : 0;
         boolean reuse = page != null && tune != null && tune.channel.isCctv() && next.channel.isCctv()
-                && (tune.channel != next.channel || tune.isReplay() || next.isReplay())
-                && installed && (playing() || (stage == Stage.RESTRICTED && !tune.sameProgram(next)))
+                && (parked || tune.channel != next.channel || tune.isReplay() || next.isReplay())
+                && installed && (playing() || shifting || (!ready && info.canSwitch && guard.accepts(token))
+                        || (stage == Stage.RESTRICTED && !tune.sameProgram(next)))
                 && document != null && document.matchesPage(page.getUrl());
         begin(next, false, now());
+        allowBuffered = seconds != 0;
         if (!reuse) {
             navigate();
             return;
         }
-        shifting = true;
+        installed = shifting = true;
         long expected = token;
         // Some WebViews never call back during a hung page. The independent deadline remains armed.
         page.evaluateJavascript("window.__ztvPlayer && window.__ztvPlayer.shift('"
-                        + next.channel.code + "'," + next.position / 1000 + ")",
+                        + next.channel.code + "'," + next.position / 1000 + "," + jump + "," + seconds + "," + token + ")",
                 value -> {
                     if (!guard.accepts(expected)) return;
                     if ("true".equals(value)) {
-                        if (BuildConfig.DEBUG) Log.d(TAG, "inPage channel=" + next.channel.code
+                        if (BuildConfig.DEBUG) Log.d(tag, "inPage channel=" + next.channel.code
                                 + " replay=" + next.isReplay() + " offset=" + (next.isReplay() ?
                                 (next.position - next.program.startTime) / 1000 : 0));
-                        schedule(120);
+                        schedule(35);
                     } else navigate();
                 });
     }
@@ -204,27 +242,36 @@ final class WebPlayer {
 
     private void begin(Tune next, boolean recovery, long start) {
         cancel();
+        silence();
         if (tune == null || tune.channel != next.channel) quality = null;
         else if (deferredQuality != null) quality = deferredQuality;
         deferredQuality = null;
         tune = next;
+        allowBuffered = parked = false;
+        replayCursor.reset();
+        position = next.position;
         recovered = recovery;
         info = PlaybackInfo.EMPTY;
         installed = ready = paused = inFlight = shifting = false;
         firstShiftWait = 0;
         started = start;
         token = guard.start(started, recovery);
+        if (document != null) updateInstallScript();
         stage = null;
         setStage(recovery ? Stage.RECOVERING : Stage.CONNECTING);
         handler.postDelayed(checkDeadline, 500);
     }
 
+    private void updateInstallScript() {
+        install = adapter + "(false," + JSONObject.quote(document.url) + "," + (!nativeMute && muted) + "," + token + ")";
+    }
+
     private void navigate() {
         document = tune;
-        install = adapter + "(false," + JSONObject.quote(document.url) + ")";
         shifting = installed = false;
         if (page == null) createPage();
         else page.stopLoading();
+        updateInstallScript();
         // Request the desktop layout on television so the official quality and time controls exist.
         String ua = tune.channel.isCctv() ? userAgent.replaceFirst("\\(Linux;[^)]*\\)", "(X11; Linux x86_64)")
                 .replace(" Mobile ", " ").replace("Version/4.0 ", "") : userAgent;
@@ -234,7 +281,8 @@ final class WebPlayer {
             page.getSettings().setBlockNetworkImage(tune.channel.isCctv());
         }
         page.loadUrl(tune.url);
-        if (BuildConfig.DEBUG) Log.d(TAG, "load channel=" + tune.channel.code + " replay=" + tune.isReplay());
+        schedule(90);
+        if (BuildConfig.DEBUG) Log.d(tag, "load channel=" + tune.channel.code + " replay=" + tune.isReplay());
     }
 
     private void schedule(long delay) {
@@ -250,11 +298,17 @@ final class WebPlayer {
             return;
         }
         long expected = token;
+        boolean hadFrame = ready;
         inFlight = true;
         page.evaluateJavascript(installed ? READ : install, raw -> {
             if (!guard.accepts(expected) || !foreground) return;
             inFlight = false;
             if (paused) return;
+            if (!hadFrame && ready) {
+                // This poll started before a newer compositor notification won the race.
+                schedule(300);
+                return;
+            }
             if (raw == null || "null".equals(raw)) {
                 installed = false;
                 schedule(160);
@@ -270,7 +324,7 @@ final class WebPlayer {
                 if (!ready && next.sample == Sample.PENDING && stage == Stage.CONNECTING) {
                     setStage(Stage.PREPARING);
                 }
-                if (next.sample == Sample.PLAYING && !next.matches(tune, shifting, !ready)) {
+                if (next.sample == Sample.PLAYING && !matches(next)) {
                     // Never label a silent fallback to live as successful replay.
                     if (firstShiftWait == 0) firstShiftWait = now();
                     if (now() - firstShiftWait >= 3500 && shifting) {
@@ -280,19 +334,46 @@ final class WebPlayer {
                     return;
                 }
                 firstShiftWait = 0;
-                boolean first = !ready;
-                if (next.sample == Sample.PLAYING && !next.choices.isEmpty() && first && quality != null
-                        && !next.isSelected(quality)) {
-                    select(quality);
-                }
-                if (next.sample == Sample.PLAYING || !ready) info = next;
-                apply(guard.sample(next.sample, next.time, now()));
-                if (guard.accepts(expected) && next.sample == Sample.PLAYING) listener.onFrameInfo(next);
+                accept(next, expected);
             } catch (JSONException invalid) {
                 installed = false;
             }
-            if (guard.accepts(expected)) schedule(ready ? (tune.isReplay() ? 950 : 1800) : 140);
+            if (guard.accepts(expected)) schedule(ready ? (tune.isReplay() ? 600 : 1000) : 50);
         });
+    }
+
+    private boolean matches(PlaybackInfo next) {
+        return next.matches(tune, shifting, !ready && !(allowBuffered && next.localSeek))
+                && (ready || !next.localSeek || allowBuffered);
+    }
+
+    private void acceptFrame(String message) {
+        try {
+            PlaybackInfo frame = PlaybackInfo.frame(message, token);
+            if (frame == null || !tune.channel.code.equals(frame.channel) || !matches(frame)) return;
+            if (BuildConfig.DEBUG) Log.d(tag, "frame signal ms=" + (now() - started));
+            installed = true;
+            long expected = token;
+            accept(frame, expected);
+            if (guard.accepts(expected)) schedule(300);
+        } catch (JSONException ignored) {
+            // A malformed page message cannot control the player. Keep the deadline and polling.
+        }
+    }
+
+    private void accept(PlaybackInfo next, long expected) {
+        if (next.sample == Sample.PLAYING && !next.choices.isEmpty() && !ready && quality != null
+                && !next.isSelected(quality)) {
+            select(quality);
+        }
+        if (next.sample == Sample.PLAYING || !ready) info = next;
+        if (!ready && next.sample == Sample.PENDING && next.canSwitch) {
+            listener.onControlsReady();
+            if (!guard.accepts(expected)) return;
+        }
+        if (next.sample == Sample.PLAYING) position = replayCursor.update(tune, next);
+        apply(guard.sample(next.sample, next.time, now()));
+        if (guard.accepts(expected) && next.sample == Sample.PLAYING) listener.onFrameInfo(next);
     }
 
     // Invalidate pending callbacks without restarting the original connection deadline.
@@ -307,20 +388,31 @@ final class WebPlayer {
             freshPage();
             return;
         }
+        long expected = token;
         apply(guard.tick(now()));
-        if (guard.accepts(token)) handler.postDelayed(checkDeadline, ready ? 1500 : 500);
+        if (guard.accepts(expected)) handler.postDelayed(checkDeadline, ready ? 1500 : 500);
     }
 
     private void apply(Decision decision) {
         switch (decision) {
             case READY:
                 if (!ready && BuildConfig.DEBUG) {
-                    Log.d(TAG, "firstFrameMs=" + (now() - started) + " channel=" + tune.channel.code
+                    Log.d(tag, "firstFrameMs=" + (now() - started) + " channel=" + tune.channel.code
                             + " replay=" + tune.isReplay() + " size=" + info.width + "x" + info.height);
+                }
+                if (!ready && page != null) {
+                    if (BuildConfig.DEBUG && info.localSeek) Log.d(tag, "jump served from buffer");
+                    page.evaluateJavascript("window.__ztvPlayer && window.__ztvPlayer.reveal()", null);
                 }
                 ready = true;
                 shifting = false;
-                setStage(Stage.PLAYING);
+                if (pauseOnFrame && tune.isReplay()) {
+                    pauseOnFrame = false;
+                    paused = true;
+                    guard.pause(true, now());
+                    page.evaluateJavascript("window.__ztvPlayer && window.__ztvPlayer.toggle(true)", null);
+                    setStage(Stage.PAUSED);
+                } else setStage(Stage.PLAYING);
                 break;
             case BUFFERING: setStage(Stage.BUFFERING); break;
             case RECOVER:
@@ -329,8 +421,6 @@ final class WebPlayer {
                 break;
             case FAILURE: case BLOCKED: case RESTRICTED:
                 cancel();
-                setStage(decision == Decision.RESTRICTED ? Stage.RESTRICTED
-                        : decision == Decision.BLOCKED ? Stage.BLOCKED : Stage.FAILED);
                 // A late page load must not start playing behind a terminal error.
                 if (page != null && (decision == Decision.BLOCKED || decision == Decision.RESTRICTED)) {
                     page.evaluateJavascript("window.__ztvPlayer && window.__ztvPlayer.park(true)", null);
@@ -338,6 +428,9 @@ final class WebPlayer {
                     page.stopLoading();
                     page.loadUrl("about:blank");
                 }
+                // The listener may immediately reuse or destroy the page.
+                setStage(decision == Decision.RESTRICTED ? Stage.RESTRICTED
+                        : decision == Decision.BLOCKED ? Stage.BLOCKED : Stage.FAILED);
                 break;
             default: break;
         }
@@ -346,19 +439,20 @@ final class WebPlayer {
     private void setStage(Stage value) {
         if (stage == value) return;
         stage = value;
-        if (BuildConfig.DEBUG) Log.d(TAG, "stage=" + value);
+        if (stage != Stage.PLAYING) silence();
+        if (BuildConfig.DEBUG) Log.d(tag, "stage=" + value);
         listener.onStage(value);
     }
 
     void retry(Tune next) {
         if (stage != Stage.BLOCKED || page == null || document == null || !document.matchesPage(page.getUrl())
                 || !next.sameProgram(tune) || !installed) {
-            play(next);
+            play(next, false, false);
             return;
         }
         begin(next, false, now());
         long expected = token;
-        page.evaluateJavascript("window.__ztvPlayer && (window.__ztvPlayer.toggle(false), true)", result -> {
+        page.evaluateJavascript("window.__ztvPlayer && window.__ztvPlayer.resume(" + token + ")", result -> {
             if (!guard.accepts(expected)) return;
             if ("true".equals(result)) schedule(0);
             else navigate();
@@ -374,7 +468,11 @@ final class WebPlayer {
 
     Tune resumable() {
         if (tune == null || !tune.isReplay()) return tune;
-        return tune.at(info.replayPosition(tune));
+        return tune.at(position);
+    }
+
+    void pauseAtTarget(boolean value) {
+        if (!ready && tune != null && tune.isReplay()) pauseOnFrame = value;
     }
 
     void togglePause() {
@@ -408,16 +506,80 @@ final class WebPlayer {
             if (!guard.accepts(expected)) return;
             if ("true".equals(result)) {
                 quality = id;
-                if (BuildConfig.DEBUG) Log.d(TAG, "quality=" + id);
+                if (BuildConfig.DEBUG) Log.d(tag, "quality=" + id);
             }
             schedule(180);
         });
     }
 
+    private boolean canSeekLocally(Tune next) {
+        if (page == null || !playing() || !next.isReplay() || !next.sameProgram(tune)) return false;
+        long delta = next.position - resumable().position;
+        return delta != 0 && (delta < 0 ? info.bufferedBefore > -delta + 200 : info.bufferedAfter > delta + 200);
+    }
+
+    void warming(boolean value) { tag = value ? "VeluneWarm" : "VelunePlayer"; }
+
+    boolean canResume() {
+        return page != null && document != null && document.matchesPage(page.getUrl()) && installed;
+    }
+
+    void show() {
+        if (page != null) page.bringToFront();
+    }
+
+    void silence() {
+        if (page == null || muted) return;
+        muted = true;
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(page, true);
+        else if (installed) {
+            updateInstallScript();
+            page.evaluateJavascript("window.__ztvPlayer && window.__ztvPlayer.mute(true)", null);
+        }
+    }
+
+    void enableSound() {
+        if (stage != Stage.PLAYING || page == null || !muted || parked) return;
+        muted = false;
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(page, false);
+        else {
+            updateInstallScript();
+            page.evaluateJavascript("window.__ztvPlayer && window.__ztvPlayer.mute(false)", null);
+        }
+        if (BuildConfig.DEBUG) Log.d(tag, "audible channel=" + tune.channel.code);
+    }
+
+    void park() {
+        silence();
+        if (page != null && installed) page.evaluateJavascript(
+                "window.__ztvPlayer && window.__ztvPlayer.park(true)", null);
+        cancel();
+        parked = true;
+        foreground = false;
+    }
+
+    void resumeParked() {
+        foreground = true;
+        pauseOnFrame = false;
+        begin(tune, false, now());
+        long expected = token;
+        page.evaluateJavascript("window.__ztvPlayer && window.__ztvPlayer.resume(" + token + ")", result -> {
+            if (!guard.accepts(expected)) return;
+            if ("true".equals(result)) schedule(0);
+            else navigate();
+        });
+    }
+
     void suspend() {
         foreground = false;
+        silence();
         cancel();
         releasePage(false);
+        tune = document = null;
+        info = PlaybackInfo.EMPTY;
+        stage = null;
+        parked = paused = ready = installed = shifting = pauseOnFrame = false;
+        quality = deferredQuality = null;
     }
 
     private void cancel() {

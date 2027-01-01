@@ -22,6 +22,57 @@ public class PlaybackInfoTest {
         return Tune.select(Channel.byCode("cctv13"), guide, 0, DAY + HOUR);
     }
 
+    @Test public void compositorMessagesAreBoundToASessionAndARealFrame() throws Exception {
+        String live = REPORT.replace("\"time\":579", "\"time\":579,\"shift\":false");
+        String frame = "15:" + live;
+        assertTrue(PlaybackInfo.frame(frame, 15).matches(Tune.live(Channel.byCode("cctv13")), true, true));
+        assertNull(PlaybackInfo.frame(frame, 1));
+        assertNull(PlaybackInfo.frame(frame, 16));
+        assertNull(PlaybackInfo.frame("0:" + live, 0));
+        assertNull(PlaybackInfo.frame(null, 15));
+        assertNull(PlaybackInfo.frame("15:" + REPORT, 15));
+        assertNull(PlaybackInfo.frame("15:" + "a".repeat(8213), 15));
+        for (String invalid : new String[]{
+                frame.replace("1280", "0"), frame.replace("1280", "16385"),
+                frame.replace("720,", "0,"), frame.replace("579", "-1"), frame.replace("579", "2.5"),
+                frame.replace("579", "\"579\""), frame.replace("cctv13", "106"),
+                frame.replace("playing", "pending"), frame.replace("playing", "restricted")
+        }) assertNull(invalid, PlaybackInfo.frame(invalid, 15));
+        assertThrows(JSONException.class, () -> PlaybackInfo.frame("15:invalid", 15));
+    }
+
+    @Test public void bufferIsBoundedAndAppliesOnlyToReplay() throws Exception {
+        PlaybackInfo live = new PlaybackInfo("{\"before\":-9,\"after\":999999999,\"localSeek\":true}");
+        assertFalse(live.localSeek);
+        assertEquals(0, live.bufferedBefore);
+        assertEquals(ProgramGuide.DAY, live.bufferedAfter);
+        assertTrue(new PlaybackInfo("{\"shift\":true,\"localSeek\":true}").localSeek);
+    }
+
+    @Test public void replayClockUsesMediaProgressAfterABufferedJump() throws Exception {
+        ReplayCursor cursor = new ReplayCursor();
+        Tune selected = replay().at(DAY + 60_000);
+        String local = REPLAY.replace("\"shift\":true", "\"shift\":true,\"localSeek\":true,\"time\":1000");
+        assertEquals(selected.position, cursor.update(selected, new PlaybackInfo(local)));
+        PlaybackInfo later = new PlaybackInfo(local.replace("1000", "4500"));
+        assertEquals(selected.position + 3500, cursor.update(selected, later));
+        assertEquals(selected.position + 3500, cursor.update(selected, later));
+        assertEquals(selected.end, cursor.update(selected, new PlaybackInfo(local.replace("1000", "4000000"))));
+        cursor.reset();
+        assertEquals(DAY + 13000, cursor.update(replay(), new PlaybackInfo(REPLAY)));
+        assertEquals(0, cursor.update(Tune.live(selected.channel), later));
+    }
+
+    @Test public void freshMediaAndQualityChangesReanchorTheBroadcastClock() throws Exception {
+        ReplayCursor cursor = new ReplayCursor();
+        String initial = REPLAY.replace("\"shift\":true", "\"shift\":true,\"time\":4400");
+        assertEquals(DAY + 13000, cursor.update(replay(), new PlaybackInfo(initial)));
+        assertEquals(DAY + 14000, cursor.update(replay(), new PlaybackInfo(initial.replace("4400", "5400"))));
+        assertEquals(DAY + 33000, cursor.update(replay(), new PlaybackInfo(initial.replace("00:00:13", "00:00:33"))));
+        String renewed = initial.replace("4400", "500").replace("00:00:13", "00:00:35");
+        assertEquals(DAY + 35000, cursor.update(replay(), new PlaybackInfo(renewed)));
+    }
+
     @Test public void qualityAndActualDimensionsRemainSeparate() throws Exception {
         PlaybackInfo data = new PlaybackInfo(REPORT);
         assertEquals(1280, data.width);

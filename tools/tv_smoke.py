@@ -9,7 +9,6 @@ import re
 import shutil
 from statistics import median
 import subprocess
-import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +49,16 @@ def measurements(log, before, after, gfx):
     }
 
 
+def playback_summary(log):
+    first = re.findall(r"VeluneHost:\s+firstFrameMs=(\d+)", log)
+    stages = re.findall(r"VeluneHost:\s+stage=(\w+)", log)
+    if not first or not stages:
+        raise RuntimeError("Missing playback measurements. Install the current Dev build.")
+    if len(first) != 1 or stages.count("CONNECTING") != 1 or "RECOVERING" in stages or stages[-1] != "PLAYING":
+        raise RuntimeError("Player reloaded or stopped during the menu test.")
+    return int(first[0])
+
+
 class Television:
     def __init__(self, serial):
         sdk = Path(os.getenv("ANDROID_HOME") or os.getenv("ANDROID_SDK_ROOT") or ROOT / ".toolchain/android-sdk")
@@ -75,14 +84,19 @@ class Television:
         self.shell("dumpsys window | grep mCurrentFocus | grep -Fq '" + COMPONENT
                    + "' && input keyevent " + command)
 
+    def snapshot(self):
+        # The dev host stores bounded, anonymous timings for this Activity only.
+        return self.shell("dumpsys activity " + COMPONENT + " velune-metrics "
+                          "| grep -E 'VeluneHost:|VeluneMenu:' || true")
+
     def wait_for_player(self, pid):
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            if self.foreground() != COMPONENT:
+            if self.foreground() != COMPONENT or self.shell("pidof " + PACKAGE) != pid:
                 raise RuntimeError("Velune lost focus. No more keys will be sent.")
-            log = self.shell(f"logcat -d --pid={pid} -s VelunePlayer:D AndroidRuntime:E")
-            stages = re.findall(r"VelunePlayer:\s+stage=(\w+)", log)
-            if "FATAL EXCEPTION" in log or stages and stages[-1] in {"FAILED", "RESTRICTED", "BLOCKED"}:
+            log = self.snapshot()
+            stages = re.findall(r"VeluneHost:\s+stage=(\w+)", log)
+            if stages and stages[-1] in {"FAILED", "RESTRICTED", "BLOCKED"}:
                 raise RuntimeError("No playable channel. Select a working channel in the debug app first.")
             if stages and stages[-1] == "PLAYING":
                 return
@@ -101,57 +115,44 @@ class Television:
             pid = self.shell("pidof " + PACKAGE)
             if not pid.isdigit():
                 raise RuntimeError("No unique process for the debug build.")
-            with tempfile.TemporaryFile() as stream:
-                collector = subprocess.Popen(self.adb + ["logcat", "--pid=" + pid, "-s",
-                                             "VeluneMenu:D", "VelunePlayer:D", "AndroidRuntime:E"], stdout=stream)
-                try:
-                    self.wait_for_player(pid)
-                    time.sleep(1)
-                    before = self.shell("dumpsys meminfo " + PACKAGE)
-                    self.shell("dumpsys gfxinfo " + PACKAGE + " reset")
-                    for i in range(pairs):
-                        self.keys(MENU)
-                        time.sleep(.7 if i == 0 else .22)
-                        self.keys(MENU)
-                        time.sleep(.22)
-                    after = self.shell("dumpsys meminfo " + PACKAGE)
-                    gfx = self.shell("dumpsys gfxinfo " + PACKAGE)
-                    for _ in range(bursts):
-                        self.keys(*([MENU] * 20))
-                        time.sleep(.15)
-                    self.keys(MENU)
-                    time.sleep(.5)
-                    self.keys(MENU)
-                    time.sleep(.3)
-                    if self.foreground() != COMPONENT or self.shell("pidof " + PACKAGE) != pid:
-                        raise RuntimeError("The original debug activity did not survive the menu stress test.")
-                    after_stress = self.shell("dumpsys meminfo " + PACKAGE)
-                finally:
-                    collector.terminate()
-                    collector.wait(timeout=5)
-                stream.seek(0)
-                logged = stream.read().decode("utf-8", errors="replace")
-                if "FATAL EXCEPTION" in logged:
-                    raise RuntimeError("Crash during menu test")
-                first_frames = re.findall(r"VelunePlayer:\s+firstFrameMs=(\d+)", logged)
-                stages = re.findall(r"VelunePlayer:\s+stage=(\w+)", logged)
-                if len(first_frames) != 1 or not stages or stages[-1] != "PLAYING":
-                    raise RuntimeError("Player reloaded or stopped during the menu test.")
-                lines = logged.splitlines()
-                # Keep rapid events out of the normal menu latency sample.
-                opens = [i for i, line in enumerate(lines) if "open bindUs=" in line]
-                if len(opens) != pairs + 10 * bursts + 1:
-                    raise RuntimeError(f"Unexpected menu count ({len(opens)}). Check the debug log.")
-                if not any("keyToDrawMs=" in line for line in lines[opens[-1]:]):
-                    raise RuntimeError("Final menu did not draw")
-                result = measurements("\n".join(lines[:opens[pairs]]), before, after, gfx)
-                result["firstFrameMs"] = int(first_frames[0])
-                result["afterStress"] = memory(after_stress)
-                result["rapidPairs"] = bursts * 10
-                launch = re.search(r"TotalTime:\s*(\d+)", start)
-                result["activityLaunchMs"] = int(launch.group(1)) if launch else None
-                if result["draws"] != pairs:
-                    raise RuntimeError("A normal menu open did not draw in time")
+            self.wait_for_player(pid)
+            time.sleep(1)
+            before = self.shell("dumpsys meminfo " + PACKAGE)
+            self.shell("dumpsys gfxinfo " + PACKAGE + " reset")
+            for i in range(pairs):
+                self.keys(MENU)
+                time.sleep(.7 if i == 0 else .22)
+                self.keys(MENU)
+                time.sleep(.22)
+            after = self.shell("dumpsys meminfo " + PACKAGE)
+            gfx = self.shell("dumpsys gfxinfo " + PACKAGE)
+            for _ in range(bursts):
+                self.keys(*([MENU] * 20))
+                time.sleep(.15)
+            self.keys(MENU)
+            time.sleep(.5)
+            self.keys(MENU)
+            time.sleep(.3)
+            if self.foreground() != COMPONENT or self.shell("pidof " + PACKAGE) != pid:
+                raise RuntimeError("The original debug activity did not survive the menu stress test.")
+            after_stress = self.shell("dumpsys meminfo " + PACKAGE)
+            logged = self.snapshot()
+            first_frame = playback_summary(logged)
+            lines = logged.splitlines()
+            # Keep rapid events out of the normal menu latency sample.
+            opens = [i for i, line in enumerate(lines) if "open bindUs=" in line]
+            if len(opens) != pairs + 10 * bursts + 1:
+                raise RuntimeError(f"Unexpected menu count ({len(opens)}). Check the debug log.")
+            if not any("keyToDrawMs=" in line for line in lines[opens[-1]:]):
+                raise RuntimeError("Final menu did not draw")
+            result = measurements("\n".join(lines[:opens[pairs]]), before, after, gfx)
+            result["firstFrameMs"] = first_frame
+            result["afterStress"] = memory(after_stress)
+            result["rapidPairs"] = bursts * 10
+            launch = re.search(r"TotalTime:\s*(\d+)", start)
+            result["activityLaunchMs"] = int(launch.group(1)) if launch else None
+            if result["draws"] != pairs:
+                raise RuntimeError("A normal menu open did not draw in time")
         finally:
             if pid and pid.isdigit() and self.shell("pidof " + PACKAGE + " || true") == pid:
                 self.shell("am force-stop " + PACKAGE)

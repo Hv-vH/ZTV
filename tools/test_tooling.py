@@ -14,6 +14,16 @@ import tv_smoke
 
 
 class TvChecks(unittest.TestCase):
+    def test_measurements_distinguish_missing_samples_from_recovery_and_use_the_active_player(self):
+        log = ("VeluneHost: stage=CONNECTING\nVeluneHost: stage=PLAYING\n"
+               "VeluneHost: firstFrameMs=1744\nVeluneWarm: firstFrameMs=8500")
+        self.assertEqual(1744, tv_smoke.playback_summary(log))
+        with self.assertRaisesRegex(RuntimeError, "Missing playback"):
+            tv_smoke.playback_summary("VeluneMenu: keyToDrawMs=13")
+        for extra in ("stage=CONNECTING", "stage=BUFFERING", "stage=RECOVERING", "firstFrameMs=8500"):
+            with self.assertRaisesRegex(RuntimeError, "reloaded or stopped"):
+                tv_smoke.playback_summary(log + "\nVeluneHost: " + extra)
+
     def test_measures_first_open_separately_and_handles_multiple_stats(self):
         log = """
         D VeluneMenu: open bindUs=3050
@@ -185,6 +195,26 @@ class ReleaseChecks(unittest.TestCase):
             digest, name = line.split("  ")
             self.assertEqual(f"Velune-{self.version}{suffix}.apk", name)
             self.assertEqual(digest, hashlib.sha256((folder / name).read_bytes()).hexdigest())
+
+    def test_release_only_needs_no_preview_and_checks_the_single_apk(self):
+        self.version, self.code = "1.0.0", 10
+        self.build("release")
+        (self.path("preview") / "output-metadata.json").unlink()
+        result = ["", self.revision, self.signature, self.badging("release")]
+        with patch.object(release, "output", side_effect=result), contextlib.redirect_stdout(io.StringIO()):
+            folder = release.stage(self.out, release_only=True)
+        self.assertEqual({"Velune-1.0.0.apk", "SHA256SUMS"}, {p.name for p in folder.iterdir()})
+        digest = hashlib.sha256(self.apk.read_bytes()).hexdigest()
+        self.assertEqual(digest + "  Velune-1.0.0.apk\n", (folder / "SHA256SUMS").read_text())
+
+    @patch.object(release, "source_revision", return_value=revision)
+    def test_release_only_preserves_and_rejects_stale_preview_artifacts(self, _revision):
+        stale = self.out / self.version / "old-preview.apk"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("preview")
+        with self.assertRaisesRegex(SystemExit, "clean output directory"):
+            release.stage(self.out, release_only=True)
+        self.assertEqual("preview", stale.read_text())
 
     @patch.object(release, "source_revision", return_value=revision)
     def test_broken_preview_leaves_an_existing_release_untouched(self, _revision):

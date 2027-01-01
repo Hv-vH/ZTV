@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage signed upgrade and side-by-side preview APKs. No network access and no secret inputs."""
+"""Stage signed Android TV packages locally. No network access and no secret inputs."""
 
 import argparse
 import hashlib
@@ -86,9 +86,9 @@ def verify(apk, variant, version, code, revision):
     print(f"Verified {package} {version} ({code}) at {revision}")
 
 
-def stage(destination):
+def stage(destination, *, release_only=False):
     variants = {}
-    for variant in ("release", "preview"):
+    for variant in (("release",) if release_only else ("release", "preview")):
         folder = ROOT / "app/build/outputs/apk" / variant
         meta = json.loads((folder / "output-metadata.json").read_text(encoding="utf-8"))
         require(meta["variantName"] == variant and len(meta["elements"]) == 1, "Unexpected APK metadata")
@@ -107,6 +107,9 @@ def stage(destination):
 
     revision = source_revision()
     target = destination / base
+    if release_only and target.exists():
+        require(not any(f.name not in {*variants, "SHA256SUMS"} for f in target.iterdir()),
+                "Unexpected files in the release directory. Choose a clean output directory.")
     destination.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=destination) as tmp:
         folder = Path(tmp)
@@ -129,7 +132,9 @@ def stage(destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "build/releases")
-    stage(parser.parse_args().output)
+    parser.add_argument("--release-only", action="store_true", help="Stage the release APK and its checksum only")
+    args = parser.parse_args()
+    stage(args.output, release_only=args.release_only)
 
 
 if __name__ == "__main__":

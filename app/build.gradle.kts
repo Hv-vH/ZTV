@@ -19,8 +19,8 @@ android {
         applicationId = "com.example.cztvtv"
         minSdk = 23
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.0.0-beta.1"
+        versionCode = 10
+        versionName = "1.0.0"
     }
 
     signingConfigs {
@@ -70,4 +70,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    // 1.16+ requires Android 7. Keep Android 6 TVs supported.
+    //noinspection GradleDependency
+    implementation("androidx.webkit:webkit:1.15.0")
 }

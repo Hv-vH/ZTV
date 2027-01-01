@@ -36,6 +36,29 @@ public final class Tune {
         return new Tune(channel, program, guide.endTime(index), program.startTime);
     }
 
+    /**
+     * D-pad time travel is distinct from selecting a completed guide row. The left
+     * edge is the programme start, the right edge is the earlier of its end and now.
+     * Return this exact instance at a hard stop so the UI can bounce without tuning.
+     */
+    public Tune step(ProgramGuide today, int direction, long now) {
+        if (!channel.isCctv() || direction == 0) return this;
+        long delta = direction < 0 ? -30_000L : 30_000L;
+        if (!isReplay()) {
+            if (direction > 0 || today == null) return this;
+            int index = today.currentIndex(now);
+            if (index < 0) return this;
+            ProgramGuide.Program current = today.programs.get(index);
+            if (now - current.startTime < 1000) return this;
+            return new Tune(channel, current, today.endTime(index), current.startTime).at(now + delta);
+        }
+        long time = position + delta;
+        // Network and decoder latency should not leave a one-step return just behind live.
+        if (direction > 0 && (time >= end || time >= now - 8000)) return live(channel);
+        if (direction < 0 && position <= program.startTime) return this;
+        return at(time);
+    }
+
     public Tune at(long time) {
         if (!isReplay()) return this;
         long adjusted = Math.min(Math.max(program.startTime, end - 1000), Math.max(program.startTime, time));

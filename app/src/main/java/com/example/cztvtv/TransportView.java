@@ -1,55 +1,74 @@
 package com.example.cztvtv;
 
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
+import android.graphics.Paint;
 import android.graphics.Shader;
+import android.os.Build;
+import android.provider.Settings;
+import android.view.animation.LinearInterpolator;
 import java.util.List;
 
 import tv.ztv.core.ProgramGuide;
 import tv.ztv.core.ProgramGuideManager;
 import tv.ztv.core.PlaybackInfo;
+import tv.ztv.core.TransportCursor;
+import tv.ztv.core.TransportCursor.Action;
+import tv.ztv.core.TransportCursor.Area;
 import tv.ztv.core.Tune;
 
-/** A short on-air title, transport controls and a quality selector share the same surface. */
-@SuppressLint("ViewConstructor") // Constructed from code with a shared font cache, never inflated.
+/** One continuous timeline, with actions below it and a separate quality selector. */
+@SuppressLint("ViewConstructor")
 final class TransportView extends TvCanvas {
-    enum Action {
-        GUIDE("节目单", "list"), QUALITY("画质", "quality"), LIVE("回到直播", "replay"),
-        PAUSE("暂停", "pause"), PLAY("继续", "play"), EARLIER("退 30 秒", ""), LATER("进 30 秒", "");
-        final String label, icon;
-        Action(String label, String icon) { this.label = label; this.icon = icon; }
-    }
-    private static final Action[] LIVE = {Action.GUIDE};
-    private static final Action[] TV = {Action.GUIDE, Action.QUALITY};
-    private static final Action[] REPLAY = {Action.PAUSE, Action.EARLIER, Action.LATER, Action.LIVE, Action.GUIDE, Action.QUALITY};
-    private static final Action[] REPLAY_BASIC = {Action.PAUSE, Action.EARLIER, Action.LATER, Action.LIVE, Action.GUIDE};
-    private final LinearGradient dark = new LinearGradient(0,230,0,540,
-            new int[]{0x0005080e,0xa805080e,0xe905080e,0xfa05080e},
-            new float[]{0,.39f,.79f,1}, Shader.TileMode.CLAMP);
+    private static final float LEFT = 47, RIGHT = 913, TRACK = 414;
+    private final LinearGradient dark = new LinearGradient(0,192,0,540,
+            new int[]{0x0005080e,0x9205080e,0xe805080e,0xfc05080e},
+            new float[]{0,.36f,.76f,1}, Shader.TileMode.CLAMP);
     private final LinearGradient soft = new LinearGradient(0,315,0,540,
             new int[]{0x0005080e,0xa305080e,0xe005080e,0xf505080e},
             new float[]{0,.42f,.79f,1}, Shader.TileMode.CLAMP);
     private final ProgramGuideManager manager;
-    private Action[] actions = LIVE;
+    private final ValueAnimator bounce = ValueAnimator.ofFloat(0, 1, -.16f, 0);
+    private final ValueAnimator spin = ValueAnimator.ofFloat(0, 360);
+    private final ValueAnimator glide = ValueAnimator.ofFloat(0, 1);
+    private final TransportCursor cursor = new TransportCursor();
     private Tune tune;
     private PlaybackInfo info = PlaybackInfo.EMPTY;
-    private String title, channel, times, size, choice, requested;
-    private float progress;
-    private boolean controls, qualityMenu, paused;
-    private int index, option;
-    private long time;
+    private String title, channel, start, end, size, choice, requested, clock, day, hint;
+    private float progress, live, thumb, from, offset, angle;
+    private boolean controls, paused, seeking;
+    private int direction, collision;
+    private long dayStart;
 
     TransportView(Context context, Fonts fonts, ProgramGuideManager manager) {
         super(context, fonts);
         this.manager = manager;
+        bounce.setInterpolator(new LinearInterpolator());
+        bounce.addUpdateListener(a -> {
+            offset = collision * 11f * (float) a.getAnimatedValue();
+            invalidate();
+        });
+        spin.setDuration(duration(760, 550));
+        spin.setRepeatCount(ValueAnimator.INFINITE);
+        spin.setInterpolator(new LinearInterpolator());
+        spin.addUpdateListener(a -> {
+            angle = (float) a.getAnimatedValue();
+            invalidate();
+        });
+        glide.setDuration(duration(150, 110));
+        glide.setInterpolator(EASE);
+        glide.addUpdateListener(a -> {
+            thumb = from + (progress - from) * (float) a.getAnimatedValue();
+            invalidate();
+        });
     }
 
     void show(Tune next, PlaybackInfo data, boolean user, boolean isPaused, String pending) {
         controls = user;
-        qualityMenu = false;
-        index = 0;
+        cursor.reset();
         update(next, data, isPaused, pending);
         reveal();
     }
@@ -59,12 +78,9 @@ final class TransportView extends TvCanvas {
         info = data;
         paused = isPaused;
         boolean replay = tune.isReplay();
-        boolean quality = !data.choices.isEmpty();
-        actions = replay ? (quality ? REPLAY : REPLAY_BASIC) : (quality ? TV : LIVE);
-        index = Math.min(index, actions.length - 1);
-        if (!quality) qualityMenu = false;
-        option = Math.max(0, Math.min(option, data.choices.size() - 1));
-        time = replay ? tune.position : System.currentTimeMillis();
+        cursor.update(replay, data.choices.size());
+        long now = System.currentTimeMillis();
+        long time = replay ? tune.position : now;
         title = replay ? tune.program.title : manager.currentTitle(tune.channel.code);
         channel = tune.channel.title;
         if (title == null) {
@@ -73,53 +89,141 @@ final class TransportView extends TvCanvas {
         }
         ProgramGuide guide = manager.state(tune.channel.code).guide();
         int current = guide == null ? -1 : guide.currentIndex(time);
-        times = null;
-        if (replay || current >= 0) {
-            long start = replay ? tune.program.startTime : guide.programs.get(current).startTime;
-            long end = replay ? tune.end : guide.endTime(current);
-            progress = Math.max(0, Math.min(1, (float) (time - start) / Math.max(1, end - start)));
-            times = GuideView.timeRange(start, end);
+        clock = ProgramGuide.displayClock(time);
+        if (replay && dayStart != ProgramGuide.dayStart(time)) {
+            dayStart = ProgramGuide.dayStart(time);
+            day = ProgramGuide.displayDayLabel(time);
         }
+        if (replay || current >= 0) {
+            long a = replay ? tune.program.startTime : guide.programs.get(current).startTime;
+            long b = replay ? tune.end : guide.endTime(current);
+            progress = fraction(time - a, b - a);
+            live = fraction(now - a, b - a);
+            start = ProgramGuide.displayTime(a);
+            end = ProgramGuide.displayEnd(a, b);
+        } else {
+            progress = live = 1;
+            start = "直播";
+            end = "";
+        }
+        if (!glide.isStarted()) thumb = progress;
         size = data.height > 0 ? data.height + "p" : "";
         requested = data.selected;
         if (pending != null) {
             for (PlaybackInfo.Quality q : data.choices) if (q.id.equals(pending)) requested = q.label;
         }
         choice = requested.isEmpty() ? "画质" : (pending == null ? "画质  ·  " : "继续后  ·  ") + requested;
+        hint = replay ? "左右快退快进   ·   OK " + (paused ? "继续" : "暂停")
+                : tune.channel.isCctv() && current >= 0 ? "向左回看   ·   向下选择" : "向下选择";
         describe();
         invalidate();
     }
 
+    private static float fraction(long part, long duration) {
+        return Math.max(0, Math.min(1, (float) part / Math.max(1, duration)));
+    }
+
+    private long duration(int normal, int minimum) {
+        // On fast TV animation scales a normal bounce can disappear in just a few frames.
+        float scale = Build.VERSION.SDK_INT >= 33 ? ValueAnimator.getDurationScale()
+                : Settings.Global.getFloat(getContext().getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        return Math.max(normal, Math.round(minimum / Math.max(scale, .15f)));
+    }
+
+    void bump(int sign) {
+        bounce.cancel();
+        collision = sign;
+        offset = 0;
+        if (motionAllowed()) {
+            bounce.setDuration(duration(292, 200));
+            bounce.start();
+        }
+        invalidate();
+    }
+
+    /** Update immediately, even when the page is still handling the previous jump. */
+    void seekTo(Tune next, int sign) {
+        float old = thumb;
+        glide.cancel();
+        bounce.cancel();
+        direction = sign;
+        offset = 0;
+        seeking = true;
+        cursor.reset();
+        update(next, info, paused && next.isReplay(), null);
+        if (motionAllowed()) {
+            if (!spin.isStarted()) spin.start();
+            from = old;
+            glide.start();
+        }
+    }
+
+    void settled() {
+        seeking = false;
+        spin.cancel();
+        invalidate();
+    }
+
+    void pauseAtTarget(boolean value) {
+        if (tune != null && tune.isReplay()) update(tune, info, value, null);
+    }
+
+    @Override void hide() {
+        glide.cancel();
+        spin.cancel();
+        bounce.cancel();
+        controls = seeking = false;
+        offset = 0;
+        cursor.reset();
+        super.hide();
+    }
+
+    private String label(Action a) {
+        switch (a) {
+            case TOGGLE: return paused ? "继续" : "暂停";
+            case LIVE: return "回到直播";
+            case QUALITY: return choice;
+            default: return "节目单";
+        }
+    }
+
+    private String icon(Action a) {
+        switch (a) {
+            case TOGGLE: return paused ? "play" : "pause";
+            case LIVE: return "replay";
+            case QUALITY: return "quality";
+            default: return "list";
+        }
+    }
+
     private void describe() {
-        setContentDescription(qualityMenu ? "画质 " + info.choices.get(option).label
-                : title + (controls ? "  " + action().label : ""));
+        String focus = cursor.area() == Area.TIMELINE ? "进度 " + clock
+                : cursor.area() == Area.QUALITY ? "画质 " + info.choices.get(cursor.option()).label
+                : label(action());
+        setContentDescription(title + (controls ? "  " + focus : ""));
     }
 
     boolean controls() { return controls && isShown(); }
-    boolean choosingQuality() { return qualityMenu && isShown(); }
+    boolean choosingQuality() { return isShown() && cursor.area() == Area.QUALITY; }
+    boolean timeline() { return cursor.area() == Area.TIMELINE; }
+    Action action() { return cursor.selected(); }
+    String selectedId() { return info.choices.get(cursor.option()).id; }
 
-    Action action() {
-        Action current = actions[index];
-        return paused && current == Action.PAUSE ? Action.PLAY : current;
-    }
-
-    String selectedId() { return info.choices.get(option).id; }
-
-    void move(int delta) {
-        if (qualityMenu) option = Math.max(0, Math.min(option + delta, info.choices.size() - 1));
-        else index = Math.max(0, Math.min(index + delta, actions.length - 1));
+    void move(boolean horizontal, int delta) {
+        if (horizontal) cursor.horizontal(delta);
+        else cursor.vertical(delta);
         describe();
         focusMoved(true);
     }
 
     void quality(boolean visible) {
-        qualityMenu = visible && !info.choices.isEmpty();
-        if (qualityMenu) {
-            option = 0;
+        if (visible) {
+            int current = 0;
             for (int i = 0; i < info.choices.size(); i++) {
-                if (info.choices.get(i).label.equals(requested)) option = i;
+                if (info.choices.get(i).label.equals(requested)) current = i;
             }
-        }
+            cursor.openQuality(current);
+        } else cursor.closeQuality();
         describe();
         invalidate();
     }
@@ -127,45 +231,81 @@ final class TransportView extends TvCanvas {
     @Override void drawScreen(Canvas c) {
         if (tune == null) return;
         shade(c, controls ? dark : soft);
-        if (qualityMenu) {
+        if (choosingQuality()) {
             drawQuality(c);
             return;
         }
-        int y = controls ? 352 : 410;
-        float x = 46;
-        signal(c, x, y, COOL);
-        text(c, paused ? "已暂停" : tune.isReplay() ? "回看" : "直播", x + 23, y, 14, fonts.strong, COOL);
-        if (channel != null) text(c, channel, x + (paused ? 86 : 71), y, 15, fonts.strong, FROST);
-        if (tune.isReplay()) {
-            right(c, ProgramGuide.displayClock(time), 912, y, 16, fonts.numeric, FROST);
-            right(c, ProgramGuide.displayDayLabel(time), 829, y, 13, fonts.regular, MUTED);
-        } else right(c, size, 912, y, 15, fonts.numeric, FROST);
-        multiline(c, title, x, y + 40, 857, 27, fonts.strong, FROST, 2, 24);
-        if (times != null) {
-            text(c, times, x, y + 78, 14, fonts.numeric, FROST);
+        float y = controls ? 308 : 410;
+        if (paused) glyph(c, "pause", LEFT + 7, y, COOL);
+        else if (tune.isReplay()) glyph(c, "replay", LEFT + 7, y, COOL);
+        else signal(c, LEFT, y, COOL);
+        text(c, paused ? "已暂停" : tune.isReplay() ? "回看" : "直播", LEFT + 23, y, 14, fonts.strong, COOL);
+        if (channel != null) text(c, channel, LEFT + (paused ? 86 : 71), y, 15, fonts.strong, FROST);
+        if (tune.isReplay()) right(c, day, RIGHT, y, 14, fonts.regular, FROST);
+        else right(c, size, RIGHT, y, 15, fonts.numeric, FROST);
+        multiline(c, title, LEFT - 1, y + 39, RIGHT - LEFT, 27, fonts.strong, FROST, 2, 24);
+        if (!controls) {
+            text(c, start + (end.isEmpty() ? "" : " – " + end), LEFT, y + 78, 14, fonts.numeric, FROST);
             box(c, 161, y + 77, 751, 3, 1.5f, 0x55ffffff);
             box(c, 161, y + 77, 751 * progress, 3, 1.5f, COOL);
             dot(c, 161 + 751 * progress, y + 78.5f, 3.2f, FROST);
+            return;
         }
-        if (!controls) return;
-        for (int i = 0; i < actions.length; i++) {
-            Action a = paused && actions[i] == Action.PAUSE ? Action.PLAY : actions[i];
-            String label = a == Action.QUALITY ? choice : a.label;
-            boolean icon = !a.icon.isEmpty();
-            float w = width(label, 15, fonts.strong) + (icon ? 60 : 38);
-            boolean on = i == index;
+        drawTimeline(c);
+        float x = LEFT;
+        for (int i = 0; i < cursor.count(); i++) {
+            Action a = cursor.action(i);
+            String label = label(a);
+            float w = width(label, 15, fonts.strong) + 60;
+            boolean on = !timeline() && i == cursor.index();
             int ink = on ? DARK : FROST;
             float bump = on ? 1.8f * (1f - focusProgress) : 0;
-            box(c, x, 463 + bump, w, 40, 11, on ? FROST : 0xbb2a3240);
-            if (icon) glyph(c, a.icon, x + 23, 483 + bump, ink);
-            text(c, label, x + (icon ? 41 : 19), 483 + bump, 15, fonts.strong, ink);
+            box(c, x, 463 + bump, w, 40, 11, on ? FROST : 0x992e3849);
+            glyph(c, icon(a), x + 23, 483 + bump, ink);
+            text(c, label, x + 41, 483 + bump, 15, fonts.strong, ink);
             x += w + 10;
         }
+        if (timeline() && x + width(hint, 13, fonts.regular) < RIGHT) {
+            right(c, hint, RIGHT, 483, 13, fonts.regular, MUTED);
+        }
+    }
+
+    private void drawTimeline(Canvas c) {
+        boolean on = timeline();
+        float length = RIGHT - LEFT, h = on ? 4 : 3;
+        float x = LEFT + length * thumb + offset;
+        box(c, LEFT, TRACK - h / 2, length, h, 2, 0x50ffffff);
+        if (tune.isReplay() && live < 1) {
+            box(c, LEFT, TRACK - h / 2, length * live, h, 2, 0x7192ddff);
+            dot(c, LEFT + length * live, TRACK, 3, COOL);
+        }
+        box(c, LEFT, TRACK - h / 2, Math.max(0, x - LEFT), h, 2, COOL);
+        if (on) {
+            float radius = 7f - Math.abs(offset) * .12f;
+            dot(c, x, TRACK, radius + 4, 0x4685d9ff);
+            dot(c, x, TRACK, radius, FROST);
+            if (seeking) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeWidth(2.1f);
+                paint.setColor(COOL);
+                c.drawArc(x - 11, TRACK - 11, x + 11, TRACK + 11, angle, 112, false, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
+            String caption = seeking ? (tune.isReplay() ? (direction < 0 ? "快退  " : "快进  ") : "直播  ") + clock : clock;
+            float w = width(caption, 13, fonts.strong) + 21;
+            float middle = Math.max(LEFT + w / 2, Math.min(RIGHT - w / 2, x));
+            box(c, middle - w / 2, 378, w, 24, 7, seeking ? COOL : FROST);
+            center(c, caption, middle, 390, 13, fonts.strong, DARK);
+        } else dot(c, x, TRACK, 4, FROST);
+        text(c, start, LEFT, 437, 13, fonts.numeric, FROST);
+        right(c, end, RIGHT, 437, 13, fonts.numeric, FROST);
     }
 
     private void drawQuality(Canvas c) {
         c.drawColor(0x51030810);
         List<PlaybackInfo.Quality> list = info.choices;
+        int option = cursor.option();
         int first = Math.max(0, Math.min(option - 3, list.size() - 7));
         int rows = Math.min(7, list.size());
         float y = 490 - rows * 47 - 99;

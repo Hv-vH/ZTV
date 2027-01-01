@@ -9,6 +9,9 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 
+import java.io.PrintWriter;
+import java.util.ArrayDeque;
+
 import tv.ztv.core.Channel;
 import tv.ztv.core.GuideCursor;
 import tv.ztv.core.ProgramAvailability;
@@ -45,6 +48,7 @@ final class GuideView extends TvCanvas {
     private boolean movingChannels;
     private String footer;
     private long menuKeyTime;
+    private final ArrayDeque<String> measurements = BuildConfig.DEBUG ? new ArrayDeque<>() : null;
     private final ProgramAvailability availability;
     private WebPlayer.Stage stage;
 
@@ -64,6 +68,19 @@ final class GuideView extends TvCanvas {
         menuKeyTime = eventTime;
         update(false);
         reveal();
+    }
+
+    // A bounded, in-memory trace for the developer benchmark. Some Android TVs
+    // rotate their system logs faster than adb can stream a key burst.
+    void measure(String tag, String message) {
+        if (measurements == null) return;
+        if (measurements.size() == 512) measurements.removeFirst();
+        measurements.addLast(tag + ": " + message);
+        Log.d(tag, message);
+    }
+
+    void dumpMeasurements(PrintWriter writer) {
+        if (measurements != null) for (String line : measurements) writer.println(line);
     }
 
     void watch(Tune tune, WebPlayer.Stage stage) {
@@ -194,7 +211,7 @@ final class GuideView extends TvCanvas {
         drawFooter(c);
         if (cursor.area() == CALENDAR) drawDates(c);
         if (BuildConfig.DEBUG && menuKeyTime != 0) {
-            Log.d("VeluneMenu", "keyToDrawMs=" + (SystemClock.uptimeMillis() - menuKeyTime));
+            measure("VeluneMenu", "keyToDrawMs=" + (SystemClock.uptimeMillis() - menuKeyTime));
             menuKeyTime = 0;
         }
     }
