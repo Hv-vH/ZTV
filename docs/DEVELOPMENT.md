@@ -28,17 +28,20 @@ Windows 使用 `gradlew.bat`。已有私有工具链的工作区还可以使用 
 ```mermaid
 flowchart LR
   Keys[遥控器] --> Host[MainActivity]
-  Host --> Cursor[GuideCursor · ChannelNumber]
+  Host --> Cursor[GuideCursor · TransportCursor · ChannelNumber]
   Host --> Guide[ProgramGuideManager]
   Guide -->|后台请求| Repo[ProgramGuideRepository]
   Repo -->|浙江或央视| EPG[节目单]
-  Guide -->|主线程更新| Views[GuideView · TransportView · TuneCover]
+  Guide -->|主线程更新| Views[GuideView · TransportView · TuneCover · ExitView]
   Cursor -->|选台或选节目| Tune[Tune]
-  Tune --> Player[WebPlayer]
+  Tune --> Deck[PlaybackDeck]
+  Deck --> Player[WebPlayer]
+  Player --> Position[ReplayCursor]
   Player <--> Adapter[player.js]
   Adapter <--> Page[官方网页播放器]
   Player --> Guard[PlaybackWatchdog]
-  Guard --> Host
+  Guard --> Deck
+  Deck --> Host
   Host --> Views
 ```
 
@@ -64,19 +67,21 @@ flowchart LR
 
 ### 播放与恢复
 
-1. [MainActivity](../app/src/main/java/com/example/cztvtv/MainActivity.java) 先呈现原生封面。连续换台合并 150 毫秒内的输入，回看连续跳转合并 240 毫秒内的输入。数字键由 [ChannelNumber](../core/src/main/java/tv/ztv/core/ChannelNumber.java) 处理。
-2. [Tune](../core/src/main/java/tv/ztv/core/Tune.java) 表示所选直播或回看。仅当央视节目已结束且开始时间落在今天及前六个北京时间自然日内，才生成官网回看页面。浙江选中节目仍然进入直播。
-3. [WebPlayer](../app/src/main/java/com/example/cztvtv/WebPlayer.java) 持有一个前台 WebView，限制主页面的 HTTPS 主机、路径与回看参数。没有通用 JavaScript 到原生代码的桥。网页自己处理播放授权与媒体传输。
-4. [player.js](../app/src/main/assets/player.js) 在渲染器内复核当前页面，收起浏览器海报与控件，等待视频帧回调。缺少视频帧 API 时检查媒体就绪状态并等待两次动画帧。向宿主返回有大小上限的状态、时钟、分辨率及画质选项。
-5. 央视切台和回看优先沿用已加载的页面控件。开始切换后必须等待新媒体事件或新视频元素，丢弃旧帧。首帧还要匹配频道、直播或回看状态，以及回看日期和时钟。页面控件缺失或超时，回到官方页面导航。复用和重载共享一次启动期限。
-6. [PlaybackWatchdog](../core/src/main/java/tv/ztv/core/PlaybackWatchdog.java) 有独立计时器，即使网页不回调也能结束等待。启动最长约 24 秒。播放时间停滞约 5 秒显示缓冲，约 14 秒触发一次恢复，连续正常播放 60 秒后可再次恢复。主动暂停时挂起停滞检查，并拦住网页延迟发出的播放事件。暂停不会修改网页的音量偏好。央视网页可能在控件初始化后重新加载静音偏好，播放适配器只在确认视频正在播放时恢复网页声音，系统音量仍由遥控器控制。
-7. [ProgramAvailability](../core/src/main/java/tv/ztv/core/ProgramAvailability.java) 分开记录直播与回看限制。直播受限只关联当前时段，进入下一档后允许重新尝试。从受限节目切走时，旧提示可能仍在页面上。若 1.5 秒后仍无法分辨提示属于哪一档，应用会打开新节目的官网页面独立核对。应用退到后台会取消播放任务，移除并销毁 WebView。重新打开会创建新的播放页面。
+1. [MainActivity](../app/src/main/java/com/example/cztvtv/MainActivity.java) 先呈现原生封面。连续换台合并 150 毫秒内的输入。长按进度条时每隔至少 120 毫秒处理一次重复键，立即刷新目标时刻，最后一次按键后 165 毫秒再发播放请求。
+2. [Tune](../core/src/main/java/tv/ztv/core/Tune.java) 记录直播或回看的频道、节目区间和位置。节目单只能对最近七个北京时间自然日内已结束的节目发起回看。央视直播按左可在当前节目内回退，无法移动时返回同一对象。浙江始终保留直播。
+3. [PlaybackDeck](../app/src/main/java/com/example/cztvtv/PlaybackDeck.java) 管理前台和预热页面。在支持独立静音及多配置文件的系统上，浙江和央视可并行初始化。只有静音能力时，等浙江出画再准备央视。两者都不支持时只用一个页面。能力检测和静音使用 [AndroidX WebKit](https://developer.android.com/reference/androidx/webkit/WebViewCompat)。
+4. 央视同时最多保留一个页面，优先准备上次成功观看的频道。预热出画后静音暂停。选中同一直播且暂停不足 6 秒时等待一帧新画面。其他情况优先复用已初始化的官方控件。在双配置文件设备上，浙江播放时浏览央视列表，焦点稳定 420 毫秒后可以更换预热目标。浏览不改变观看历史。切到后台会撤销待执行命令并销毁播放页面。
+5. [WebPlayer](../app/src/main/java/com/example/cztvtv/WebPlayer.java) 限制主页面的 HTTPS 主机、路径与回看参数。央视首帧通知仅接受指定来源、当前 WebView 和主框架的有界消息，校验会话、频道、模式、尺寸和节目时钟。网页不获得原生控制接口。媒体请求和播放授权由官网处理。
+6. [player.js](../app/src/main/assets/player.js) 使用 [视频帧回调](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback) 报告画面。回调迟到时检查媒体时钟和未丢弃帧的增量，缺少该接口时等待就绪和两次动画帧。宿主保留轮询，切台时先静音，确认画面并撤下封面后再恢复声音。
+7. 回看跳转优先检查 [HTMLMediaElement.buffered](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/buffered)。起止点在同一连续缓冲区且末端有余量才可直接定位，否则使用官网控制。过渡帧只留在页面内。[ReplayCursor](../core/src/main/java/tv/ztv/core/ReplayCursor.java) 用媒体时间增量跟进播出时钟。换台后不接受旧媒体帧，页面控件缺失或超时才重新导航。复用和重载共享启动期限。
+8. [PlaybackWatchdog](../core/src/main/java/tv/ztv/core/PlaybackWatchdog.java) 的独立计时器限制启动等待约 24 秒。播放停滞约 5 秒显示缓冲，约 14 秒触发一次恢复，连续正常播放 60 秒后允许再次恢复。主动暂停时挂起停滞检查。暂停和预热停放都会抑制网页迟到的播放事件。
+9. [ProgramAvailability](../core/src/main/java/tv/ztv/core/ProgramAvailability.java) 分开记录直播与回看限制。直播受限只关联当前时段，下一档可重试。即使网页没有视频元素，也要识别播放器区域的拒播提示。切换后上一档的提示若持续 1.5 秒，重新打开目标节目的官方页面核实。
 
 ### 遥控器与界面
 
 [GuideCursor](../core/src/main/java/tv/ztv/core/GuideCursor.java) 管理分组、频道、节目、刷新、日期与日期列表之间的移动。手动浏览后以开始时间和标题保存选择。刷新后原节目消失时返回合理的当天位置，避免误开别的回看节目。
 
-[ViewingStage](../app/src/main/java/com/example/cztvtv/ViewingStage.java) 将同一个播放区域缩放到预览窗口。节目菜单用 [GuideView](../app/src/main/java/com/example/cztvtv/GuideView.java) 绘制两列各五行，控制栏与画质列表共用 [TransportView](../app/src/main/java/com/example/cztvtv/TransportView.java)。控件沿用原生键盘焦点和选中事件，单个画布不会为每个节目标记独立的 Android View。布局与动效见[界面规范](UI_DESIGN.md)。
+[ViewingStage](../app/src/main/java/com/example/cztvtv/ViewingStage.java) 将同一个播放区域缩放到预览窗口。节目菜单用 [GuideView](../app/src/main/java/com/example/cztvtv/GuideView.java) 绘制两列各五行，控制栏与画质列表共用 [TransportView](../app/src/main/java/com/example/cztvtv/TransportView.java)。[TransportCursor](../core/src/main/java/tv/ztv/core/TransportCursor.java) 区分播放点、操作区和画质列表。[ExitView](../app/src/main/java/com/example/cztvtv/ExitView.java) 拦截退出前的确认操作。单个画布不会为每个节目标记独立的 Android View。布局与动效见[界面规范](UI_DESIGN.md)。
 
 ## 验证与维护
 
