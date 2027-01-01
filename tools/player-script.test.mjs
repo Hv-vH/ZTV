@@ -11,7 +11,7 @@ function harness({missing = false, frameApi = true, paused = false, national = f
     const events = new Map(), listeners = new Map();
     const html = {style: {}, parentElement: null};
     const body = {style: {}, parentElement: html, children: []};
-    const video = {style: {}, parentElement: body, controls: true, paused,
+    const video = {style: {}, parentElement: body, controls: true, paused, muted: false, volume: 1,
         readyState: 4, videoWidth: 1280, videoHeight: 720,
         addEventListener(name, callback) { events.set(name, callback); },
         pause() { this.paused = true; },
@@ -261,6 +261,99 @@ test('pause is intentional and a status poll will not restart playback', () => {
     assert.equal(h.adapter.read().state, 'paused');
     assert.equal(h.video.paused, true);
     h.adapter.toggle(false);
+    assert.equal(h.adapter.read().state, 'playing');
+});
+
+test('a paused replay suppresses a late play event, including from a replacement element', () => {
+    const h = nationalPlayer();
+    h.adapter.toggle(true);
+    assert.equal(h.video.muted, false);
+    const late = {tagName: 'VIDEO', paused: false, pause() { this.paused = true; }};
+    h.listeners.get('play')({target: late});
+    assert.equal(late.paused, true);
+    assert.equal(h.video.paused, true);
+    assert.equal(h.adapter.read().state, 'paused');
+    h.adapter.toggle(false);
+    assert.equal(h.listeners.has('play'), false);
+    assert.equal(h.video.paused, false);
+    assert.equal(h.video.muted, false);
+});
+
+test('pausing and parking do not persist a zero volume in the broadcaster player', () => {
+    const h = nationalPlayer();
+    const changes = [];
+    Object.defineProperty(h.video, 'muted', {get: () => false, set: value => changes.push(value)});
+    h.video.volume = 0.42;
+    h.adapter.toggle(true);
+    h.adapter.toggle(false);
+    h.adapter.park(true);
+    h.adapter.park(false);
+    assert.deepEqual(changes, []);
+    assert.equal(h.video.volume, 0.42);
+});
+
+test('a late zero-volume setting is repaired for active TV video, never while parked', () => {
+    const h = nationalPlayer();
+    h.video.muted = true;
+    h.video.volume = 0;
+    h.frames.shift()();
+    assert.equal(h.adapter.read().state, 'playing');
+    assert.equal(h.video.muted, false);
+    assert.equal(h.video.volume, 0.5);
+    h.video.volume = 0.33;
+    h.adapter.read();
+    assert.equal(h.video.volume, 0.33);
+    h.adapter.toggle(true);
+    h.video.muted = true;
+    h.video.volume = 0;
+    assert.equal(h.adapter.read().state, 'paused');
+    assert.equal(h.video.muted, true);
+    assert.equal(h.video.volume, 0);
+});
+
+test('a persistent notice is ambiguous until the new programme has its own result', () => {
+    const h = nationalPlayer();
+    h.styles.get('player').innerText = '版权原因，暂时无法播放';
+    assert.equal(h.adapter.read().state, 'restricted');
+    h.adapter.shift('cctv8', 1792598400);
+    const waiting = h.adapter.read();
+    assert.equal(waiting.state, 'pending');
+    assert.equal(waiting.previousNotice, true);
+    h.styles.get('player').innerText = '';
+    assert.ok(!h.adapter.read().previousNotice);
+    h.styles.get('player').innerText = '由于播出安排，暂不提供回看';
+    assert.equal(h.adapter.read().state, 'restricted');
+});
+
+test('a visible rights notice prevents an autoplay attempt before the native reply', () => {
+    const h = nationalPlayer();
+    h.video.paused = true;
+    let attempts = 0;
+    h.video.play = () => { ++attempts; return Promise.resolve(); };
+    h.styles.get('player').innerText = '由于播出安排，暂不提供播放';
+    assert.equal(h.adapter.read().state, 'restricted');
+    assert.equal(attempts, 0);
+});
+
+test('old video frames and promise callbacks cannot complete an interrupted channel change', async () => {
+    const h = nationalPlayer();
+    h.video.paused = true;
+    let reject;
+    h.video.play = () => new Promise((_, fail) => { reject = fail; });
+    h.adapter.read();
+    h.adapter.shift('cctv1', 0);
+    h.fire('emptied');
+    h.video.paused = false;
+    h.adapter.read();
+    const oldCallbacks = h.frames.splice(0);
+    h.adapter.shift('cctv13', 0);
+    h.fire('loadstart');
+    reject({name: 'NotAllowedError'});
+    oldCallbacks.forEach(fn => fn());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.adapter.read().state, 'pending');
+    assert.equal(h.frames.length, 1);
+    h.frames.shift()();
     assert.equal(h.adapter.read().state, 'playing');
 });
 

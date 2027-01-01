@@ -73,6 +73,17 @@ public class PlaybackInfoTest {
         assertEquals(last.end, later.replayPosition(last));
     }
 
+    @Test public void previousRestrictionFallsBackEarlyWithoutDenyingTheNewProgramme() throws Exception {
+        PlaybackInfo stale = new PlaybackInfo("{\"state\":\"pending\",\"previousNotice\":true}");
+        assertEquals(PlaybackWatchdog.Sample.PENDING, stale.sample);
+        assertFalse(stale.needsFreshPage(1499));
+        assertTrue(stale.needsFreshPage(1500));
+        assertFalse(new PlaybackInfo("{\"state\":\"pending\"}").needsFreshPage(6500));
+        assertFalse(new PlaybackInfo(REPORT).needsFreshPage(6500));
+        assertFalse(new PlaybackInfo("{\"state\":\"restricted\",\"previousNotice\":true}")
+                .needsFreshPage(6500));
+    }
+
     @Test public void inputSizeAndStateAreBounded() throws Exception {
         assertThrows(JSONException.class, () -> new PlaybackInfo(null));
         assertThrows(JSONException.class, () -> new PlaybackInfo(" ".repeat(8193)));

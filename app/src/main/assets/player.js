@@ -170,10 +170,10 @@
             }
         };
         player.toggle = function(paused) {
-            if (!paused) player.park(false);
+            // A delayed play from a quality switch or recovery must respect the remote.
             player.paused = paused;
-            if (paused) video.pause();
-            else {
+            player.park(paused);
+            if (!paused) {
                 player.playRequested = false;
                 player.blocked = false;
                 requestPlay();
@@ -182,10 +182,21 @@
         player.read = function() {
             var active = document.querySelector(national ? '#player video' : 'video');
             if (!active || active !== video) return null;
-            var state = status(false);
+            // Read the notice before status() can request playback. Avoid reading
+            // layout on the steady path while decoded frames are advancing.
+            var denied = false;
+            if (national && (player.switching || !player.frameReady || video.paused ||
+                    video.error || video.readyState < 2 || !video.currentTime || !video.videoWidth)) {
+                var notice = restricted();
+                if (!notice) player.ignorePreviousNotice = false;
+                else denied = !player.ignorePreviousNotice;
+            }
+            if (denied) player.park(true);
+            var state = denied ? 'restricted' : status(false);
             var report = {state: state, time: Math.round(video.currentTime * 1000),
                 width: video.videoWidth, height: video.videoHeight};
             if (national) {
+                if (state === 'pending' && player.ignorePreviousNotice) report.previousNotice = true;
                 report.channel = String(window.playerParas && window.playerParas.t || '').slice(0, 16);
                 report.choices = options();
                 report.selected = textOf('player_resolution_show').slice(0,12);
@@ -193,17 +204,14 @@
                 report.date = textOf('timeshift_text_date').slice(0,12);
                 var live = byId('return_to_live');
                 report.shift = !!live && live.style.display === 'block';
-                if (state !== 'playing' || !report.time) {
-                    var notice = restricted();
-                    if (!notice) player.ignorePreviousNotice = false;
-                    else if (!player.ignorePreviousNotice) report.state = 'restricted';
-                }
             }
             return report;
         };
         video.defaultMuted = false;
-        video.muted = false;
-        video.volume = 1;
+        if (!national) {
+            video.muted = false;
+            video.volume = 1;
+        }
     }
 
     function requestPlay() {
@@ -254,8 +262,14 @@
             }
         }
         requestPlay();
-        return player.frameReady && !video.paused && video.readyState >= 2
-            && video.videoWidth > 0 ? 'playing' : 'pending';
+        if (!player.frameReady || video.paused || video.readyState < 2 || !video.videoWidth) return 'pending';
+        // The desktop player may restore a silent preference after its controls initialise.
+        // The remote controls system volume. Keep a nonzero website volume intact.
+        if (national && !player.held) {
+            if (video.volume === 0) video.volume = 0.5;
+            if (video.muted) video.muted = false;
+        }
+        return 'playing';
     }
     return expectedPage ? player.read() : status(forcePlay);
 })

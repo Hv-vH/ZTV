@@ -32,6 +32,7 @@ public final class PlaybackInfo {
     public final List<Quality> choices;
     public final String selected;
     public final boolean shifted;
+    private final boolean previousNotice;
     public final String clock;
     public final String date;
     public final String channel;
@@ -42,7 +43,7 @@ public final class PlaybackInfo {
         time = 0;
         choices = Collections.emptyList();
         selected = date = clock = channel = "";
-        shifted = false;
+        shifted = previousNotice = false;
     }
 
     public PlaybackInfo(String raw) throws JSONException {
@@ -61,6 +62,7 @@ public final class PlaybackInfo {
         String selection = value.optString("selected", "").trim();
         selected = selection.length() > 8 ? "" : selection;
         shifted = value.optBoolean("shift");
+        previousNotice = value.optBoolean("previousNotice");
         clock = value.optString("clock", "");
         date = value.optString("date", "");
         channel = value.optString("channel", "");
@@ -90,6 +92,12 @@ public final class PlaybackInfo {
     public boolean isSelected(String id) {
         for (Quality q : choices) if (q.id.equals(id) && q.label.equals(selected)) return true;
         return false;
+    }
+
+    // A previous slot's notice can remain in the player through a second refusal.
+    // Ask the new programme page to decide instead of treating stale text as a verdict.
+    public boolean needsFreshPage(long elapsedMs) {
+        return sample == Sample.PENDING && previousNotice && elapsedMs >= 1500;
     }
 
     public boolean matches(Tune tune, boolean switching, boolean first) {

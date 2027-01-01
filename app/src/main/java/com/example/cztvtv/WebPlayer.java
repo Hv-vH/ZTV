@@ -263,6 +263,10 @@ final class WebPlayer {
             try {
                 PlaybackInfo next = new PlaybackInfo(raw);
                 installed = true;
+                if (shifting && !ready && next.needsFreshPage(now() - started)) {
+                    freshPage();
+                    return;
+                }
                 if (!ready && next.sample == Sample.PENDING && stage == Stage.CONNECTING) {
                     setStage(Stage.PREPARING);
                 }
@@ -270,8 +274,7 @@ final class WebPlayer {
                     // Never label a silent fallback to live as successful replay.
                     if (firstShiftWait == 0) firstShiftWait = now();
                     if (now() - firstShiftWait >= 3500 && shifting) {
-                        firstShiftWait = 0;
-                        navigate();
+                        freshPage();
                     } else if (now() - firstShiftWait >= 3500) apply(Decision.FAILURE);
                     else schedule(300);
                     return;
@@ -292,12 +295,16 @@ final class WebPlayer {
         });
     }
 
+    // Invalidate pending callbacks without restarting the original connection deadline.
+    private void freshPage() {
+        begin(tune, recovered, started);
+        navigate();
+    }
+
     private void tick() {
         if (!foreground || !guard.accepts(token)) return;
         if (shifting && !ready && now() - started >= 9500) {
-            // Fall back once without resetting the original deadline or accepting stale callbacks.
-            begin(tune, recovered, started);
-            navigate();
+            freshPage();
             return;
         }
         apply(guard.tick(now()));
