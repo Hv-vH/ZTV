@@ -2,12 +2,12 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape>
-            <solid android:color="#141615" />
+            <solid android:color="#090D15" />
             <corners android:radius="14dp" />
             <size android:width="64dp" android:height="64dp" />
         </shape>
     </item>
     <item android:width="52dp" android:height="52dp" android:gravity="center">
-        <bitmap android:src="@drawable/brand_mark" android:gravity="fill" android:filter="true" />
+        <bitmap android:src="@drawable/velune" android:gravity="fill" android:filter="true" />
     </item>
 </layer-list>

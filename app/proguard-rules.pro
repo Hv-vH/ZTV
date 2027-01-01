@@ -1,1 +1,1 @@
-# The prototype does not use custom shrinking rules.
+# The release and preview variants currently ship without shrinking.

@@ -1,4 +1,4 @@
-package com.example.cztvtv;
+package tv.ztv.core;
 
 import org.junit.Test;
 

@@ -1,4 +1,4 @@
-package com.example.cztvtv;
+package tv.ztv.core;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -15,7 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-final class ProgramGuideRepository implements ProgramGuideManager.Source {
+public final class ProgramGuideRepository implements ProgramGuideManager.Source {
     private static final String API = "https://p.cztv.com/api/paas/";
 
     @Override
@@ -29,6 +29,13 @@ final class ProgramGuideRepository implements ProgramGuideManager.Source {
             throw new IllegalArgumentException("Invalid schedule channel or date");
         }
         return parseSchedule(date, read(API + "program/" + code + "/" + date));
+    }
+
+    @Override
+    public Map<String, ProgramGuide> loadCctv(String date) throws IOException, JSONException {
+        if (!date.matches("[0-9]{8}")) throw new IllegalArgumentException("Invalid date");
+        return CctvSchedule.parse(date, read("https://api.cntv.cn/epg/getEpgInfoByChannelNew?c="
+                + Channel.CCTV_QUERY + "&serviceId=tvcctv&d=" + date));
     }
 
     static Map<String, String> parseCurrentPrograms(String body) throws JSONException {

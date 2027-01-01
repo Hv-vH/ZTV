@@ -13,14 +13,14 @@ val releaseKey = Properties().apply {
 
 android {
     namespace = "com.example.cztvtv"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.example.cztvtv"
         minSdk = 23
-        targetSdk = 35
-        versionCode = 8
-        versionName = "0.4.1"
+        targetSdk = 36
+        versionCode = 9
+        versionName = "1.0.0-beta.1"
     }
 
     signingConfigs {
@@ -35,6 +35,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+        }
         release {
             signingConfig = signingConfigs.findByName("localRelease")
             isMinifyEnabled = false
@@ -42,6 +46,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("preview") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
         }
     }
 
@@ -60,6 +69,5 @@ android {
 }
 
 dependencies {
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20260814")
+    implementation(project(":core"))
 }

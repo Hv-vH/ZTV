@@ -1,4 +1,4 @@
-package com.example.cztvtv;
+package tv.ztv.core;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -12,8 +12,8 @@ import java.util.Queue;
 import java.util.concurrent.Executor;
 
 import static org.junit.Assert.*;
-import static com.example.cztvtv.ProgramGuideTest.DAY;
-import static com.example.cztvtv.ProgramGuideTest.HOUR;
+import static tv.ztv.core.ProgramGuideTest.DAY;
+import static tv.ztv.core.ProgramGuideTest.HOUR;
 
 public class ProgramGuideManagerTest {
     private final FakeClock clock = new FakeClock();
@@ -26,6 +26,35 @@ public class ProgramGuideManagerTest {
     @Before
     public void setUp() {
         manager = new ProgramGuideManager(source, worker, ui::execute, clock, () -> changes++);
+    }
+
+    @Test
+    public void cctvSharesOneDailyRequestAndPreservesOtherDays() {
+        manager.refreshGuide("cctv1", false);
+        manager.refreshGuide("cctv13", true);
+        manager.refreshGuide("cctv1", 1, false);
+        assertEquals(2, worker.queue.size());
+        complete();
+        assertEquals("20261022", manager.state("cctv1").guide.date);
+        assertEquals("20261021", manager.state("cctv1", 1).guide.date);
+        assertTrue(manager.state("cctv13").failed);
+        assertFalse(manager.state("cctv1").failed);
+        assertEquals(2, source.guideCalls);
+    }
+
+    @Test
+    public void cctvFailureRetainsUsableProgramsAndResetsAtMidnight() {
+        manager.refreshGuide("cctv1", false);
+        complete();
+        ProgramGuide original = manager.state("cctv1").guide;
+        source.fail = true;
+        clock.advance(301_000);
+        manager.refreshGuide("cctv1", true);
+        complete();
+        assertTrue(manager.state("cctv1").failed);
+        assertSame(original, manager.state("cctv1").guide);
+        clock.advance(24 * HOUR);
+        assertNull(manager.state("cctv1").guide);
     }
 
     @Test
@@ -159,6 +188,21 @@ public class ProgramGuideManagerTest {
     }
 
     @Test
+    public void correctingTheTvClockDoesNotReviveDiscardedRequests() {
+        manager.refresh("106", false);
+        worker.runAll();
+        clock.wall += ProgramGuide.DAY;
+        manager.state("106");
+        clock.wall -= ProgramGuide.DAY;
+        manager.refresh("106", false);
+        ui.runAll();
+        assertTrue(manager.isSummaryLoading());
+        assertNull(manager.currentTitle("107"));
+        complete();
+        assertEquals("摘要节目", manager.currentTitle("107"));
+    }
+
+    @Test
     public void channelResponsesStayWithTheirOwnChannel() {
         manager.refreshGuide("106", false);
         manager.refreshGuide("107", false);
@@ -234,6 +278,11 @@ public class ProgramGuideManagerTest {
         int summaryCalls;
         int guideCalls;
         boolean fail;
+
+        @Override
+        public Map<String, ProgramGuide> loadCctv(String date) throws Exception {
+            return Collections.singletonMap("cctv1", loadSchedule("cctv1", date));
+        }
 
         @Override
         public Map<String, String> loadCurrentPrograms() throws Exception {

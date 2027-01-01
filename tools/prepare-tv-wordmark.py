@@ -1,7 +1,7 @@
-"""Outline the bundled ZTV Han wordmark for Android TV launchers.
+"""Outline the Velune wordmark for Android TV launchers.
 
 Requires fonttools, as does prepare-tv-fonts.py. No fonts are loaded at runtime
-by the launcher; the approved brand PNG remains a separate drawable layer.
+by the launcher; the generated V symbol remains a separate drawable layer.
 """
 from pathlib import Path
 from fontTools.pens.boundsPen import BoundsPen
@@ -13,13 +13,13 @@ root = Path(__file__).resolve().parents[1]
 font = TTFont(root / "app/src/main/assets/fonts/ztv_han_medium.ttf")
 glyphs = font.getGlyphSet()
 cmap = font.getBestCmap()
-scale = 32 / font["head"].unitsPerEm
+scale = 46 / font["head"].unitsPerEm
 advance = 0
 paths = []
-for character in "新蓝 TV":
+for character in "Velune":
     name = cmap[ord(character)]
     paths.append((name, advance))
-    advance += font["hmtx"][name][0] * scale
+    advance += font["hmtx"][name][0] * scale - 1.5
 
 bounds = BoundsPen(glyphs)
 for name, offset in paths:
@@ -36,7 +36,7 @@ target.write_text(
     '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
     '    android:width="156dp" android:height="64dp"\n'
     '    android:viewportWidth="156" android:viewportHeight="64">\n'
-    '    <path android:fillColor="#F4F1E8"\n'
+    '    <path android:fillColor="#F7FAFF"\n'
     f'        android:pathData="{pen.getCommands()}" />\n'
     '</vector>\n'
 )

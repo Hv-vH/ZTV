@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CztvTvPlayer"
-include(":app")
+rootProject.name = "Velune"
+include(":core", ":app")
