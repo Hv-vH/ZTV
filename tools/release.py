@@ -44,7 +44,16 @@ def java():
     return local[0] if local else "java"
 
 
-def verify(apk, variant, version, code):
+def source_revision():
+    status = output("git", "status", "--porcelain", "--untracked-files=normal", "--",
+                    "app", "core", "gradle", "gradle.properties", "build.gradle.kts", "settings.gradle.kts")
+    require(not status.strip(), "Commit the application and build inputs before staging a release")
+    revision = output("git", "rev-parse", "--verify", "HEAD").strip()
+    require(re.fullmatch("[0-9a-f]{40,64}", revision), "Unexpected source revision")
+    return revision
+
+
+def verify(apk, variant, version, code, revision):
     tools = sdk_tools()
     signature = output(java(), "-jar", tools / "lib/apksigner.jar",
                        "verify", "--verbose", "--print-certs", apk)
@@ -63,6 +72,10 @@ def verify(apk, variant, version, code):
     permissions = re.findall(r"^uses-permission[^:]*: name='([^']+)'", info, re.M)
     require(permissions == ["android.permission.INTERNET"], "Review the APK permission set")
     with zipfile.ZipFile(apk) as archive:
+        metadata = "META-INF/version-control-info.textproto"
+        require(metadata in archive.namelist(), "Missing Git revision in APK")
+        embedded = re.findall(r'\brevision:\s*"([0-9a-f]+)"', archive.read(metadata).decode("utf-8"))
+        require(embedded == [revision], f"Stale {variant} APK. Rebuild from the committed source with --rerun-tasks")
         require(ASSETS.issubset(archive.namelist()), "Missing player or font attribution")
         for asset in sorted(ASSETS):
             require(archive.read(asset) == (ROOT / "app/src/main" / asset).read_bytes(),
@@ -70,7 +83,7 @@ def verify(apk, variant, version, code):
         require(not any(n.lower().endswith((".jks", ".keystore", "keystore.properties"))
                         for n in archive.namelist()), "Unexpected signing material in APK")
         require(archive.testzip() is None, "Corrupt APK")
-    print(f"Verified {package} {version} ({code})")
+    print(f"Verified {package} {version} ({code}) at {revision}")
 
 
 def stage(destination):
@@ -92,6 +105,7 @@ def stage(destination):
             require(version == base + "-preview" and code == expected_code, "Preview/release version mismatch")
         variants[f"Velune-{version}.apk"] = (apk, variant, version, code)
 
+    revision = source_revision()
     target = destination / base
     destination.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=destination) as tmp:
@@ -101,7 +115,7 @@ def stage(destination):
             dest = folder / name
             shutil.copyfile(apk, dest)
             # Verify the actual bytes that will ship, even if another build is running.
-            verify(dest.resolve(), variant, version, code)
+            verify(dest.resolve(), variant, version, code, revision)
             checksums.append(hashlib.sha256(dest.read_bytes()).hexdigest() + "  " + name)
         (folder / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8")
         target.mkdir(exist_ok=True)

@@ -33,6 +33,8 @@ adb -s "$TV_SERIAL" install -r Velune-1.0.0-beta.1.apk
 
 标准构建环境见[开发指南](DEVELOPMENT.md)。未配置签名时可以构建全部变体，只有 Debug 能直接安装。维护者从自己的安全备份恢复密钥和根目录的 `keystore.properties`。配置文件包含 `storeFile`、`keyAlias`、`storePassword` 与 `keyPassword` 四个字段，文件仅允许当前用户读取。密钥和密码应留在本地安全存储中。保持应用 ID、签名连续以及版本号递增，避免破坏旧用户的升级路径。
 
+制作发布文件时从已提交的 Git 工作区重新构建。先提交应用代码和构建配置，再执行下列命令。交付工具会检查源码状态，并将两个 APK 中的 Git 版本与当前 HEAD 对照。若刚切换过大版本，建议另建干净工作区，避免历史编译缓存干扰。
+
 ```sh
 ./gradlew --rerun-tasks :core:test :app:lintDebug :app:lintPreview :app:lintRelease \
   :app:assembleDebug :app:assemblePreview :app:assembleRelease

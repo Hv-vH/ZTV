@@ -80,6 +80,7 @@ class TvChecks(unittest.TestCase):
 
 class ReleaseChecks(unittest.TestCase):
     version = "1.0.0-beta.1"
+    revision = "9a" * 20
     code = 9
     signature = ("Verified using v1 scheme (JAR signing): true\n"
                  "Verified using v2 scheme (APK Signature Scheme v2): true\n"
@@ -113,6 +114,7 @@ class ReleaseChecks(unittest.TestCase):
         element = {"versionName": version, "versionCode": code or self.code, "outputFile": filename}
         (target / "output-metadata.json").write_text(json.dumps({"variantName": variant, "elements": [element]}))
         with ZipFile(target / filename, "w") as archive:
+            archive.writestr("META-INF/version-control-info.textproto", f'revision: "{self.revision}"')
             for asset in sorted(release.ASSETS):
                 archive.writestr(asset, asset)
 
@@ -129,7 +131,18 @@ class ReleaseChecks(unittest.TestCase):
 
     def verify(self, signature, badge):
         with patch.object(release, "output", side_effect=[signature, badge]):
-            release.verify(self.apk, "release", self.version, self.code)
+            release.verify(self.apk, "release", self.version, self.code, self.revision)
+
+    def test_uncommitted_source_inputs_cannot_be_staged(self):
+        with patch.object(release, "output", return_value=" M app/src/main/assets/player.js\n"):
+            with self.assertRaisesRegex(SystemExit, "Commit the application"):
+                release.stage(self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_previous_git_revision_is_rejected_even_with_a_valid_signature(self):
+        with patch.object(release, "output", side_effect=[self.signature, self.badge]):
+            with self.assertRaisesRegex(SystemExit, "Stale release APK"):
+                release.verify(self.apk, "release", self.version, self.code, "ab" * 20)
 
     def test_rejects_unknown_signer_and_legacy_incompatible_builds(self):
         for signature in (self.signature.replace(release.CERTIFICATE, "deadbeef"),
@@ -163,7 +176,7 @@ class ReleaseChecks(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_stages_two_verified_builds_with_reproducible_checksums(self):
-        result = [self.signature, self.badge, self.signature, self.badging("preview")]
+        result = ["", self.revision, self.signature, self.badge, self.signature, self.badging("preview")]
         with patch.object(release, "output", side_effect=result), contextlib.redirect_stdout(io.StringIO()):
             folder = release.stage(self.out)
         lines = (folder / "SHA256SUMS").read_text().splitlines()
@@ -173,7 +186,8 @@ class ReleaseChecks(unittest.TestCase):
             self.assertEqual(f"Velune-{self.version}{suffix}.apk", name)
             self.assertEqual(digest, hashlib.sha256((folder / name).read_bytes()).hexdigest())
 
-    def test_broken_preview_leaves_an_existing_release_untouched(self):
+    @patch.object(release, "source_revision", return_value=revision)
+    def test_broken_preview_leaves_an_existing_release_untouched(self, _revision):
         existing = self.out / self.version / f"Velune-{self.version}.apk"
         existing.parent.mkdir(parents=True)
         existing.write_text("previous version")
