@@ -1,0 +1,50 @@
+name: 播放或遥控器问题
+description: 帮助复现直播、回看、切台和节目单问题
+title: "[播放器] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        若网页也提示节目受限，请注明。请勿粘贴账号、Cookie、签名地址、完整系统日志、设备序列号或局域网地址。
+  - type: input
+    id: version
+    attributes:
+      label: Velune 版本与安装类型
+      placeholder: 例如 1.0.0-beta.1 预览版
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 电视、系统和 WebView 版本
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出现在哪里
+      options:
+        - 直播或切台
+        - 回看或画质
+        - 节目单或日期
+        - 遥控器或焦点
+        - 启动、安装或其他
+    validations:
+      required: true
+  - type: input
+    id: programme
+    attributes:
+      label: 频道、节目和北京时间
+      placeholder: 例如 CCTV-13，1 月 1 日 16:00，回看
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何复现
+      description: 请按顺序写下按键、预期结果和实际画面。若是偶发问题，可注明大约试几次会遇到。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 补充信息
+      description: 可附已去除个人信息的截图或汇总数据。请注明网页端在相同时段能否播放。

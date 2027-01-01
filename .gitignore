@@ -6,6 +6,10 @@ local.properties
 *.iml
 .toolchain/
 
+# Python verification helpers
+__pycache__/
+*.py[cod]
+
 # macOS metadata
 .DS_Store
 

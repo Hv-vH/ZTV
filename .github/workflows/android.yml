@@ -1,0 +1,52 @@
+name: Android TV
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'feat/**', 'fix/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Test playback adapter and tooling
+        run: |
+          node --test tools/*.test.mjs
+          python3 -m unittest discover -s tools -p 'test_*.py'
+      - name: Test the core and build all variants without publishing credentials
+        run: |
+          ./gradlew --no-daemon --stacktrace :core:test :app:lintDebug :app:lintRelease :app:lintPreview \
+            :app:assembleDebug :app:assemblePreview :app:assembleRelease
+      - name: Keep test and lint reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: reports-${{ github.run_id }}
+          path: |
+            core/build/reports/tests/test/
+            app/build/reports/lint-results-*.html
+          if-no-files-found: warn
+          retention-days: 7
