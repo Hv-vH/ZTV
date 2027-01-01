@@ -1,52 +1,65 @@
-# 正式版构建与升级
+# 安装、升级与发布
 
-当前正式版为 0.4.1，`versionCode = 8`，应用 ID 为 `com.example.cztvtv`。Release 禁用调试能力，使用独立的固定发布签名；本版本仍保持已验证的非混淆构建。
+当前开发版本为 **Velune 1.0.0 Beta 1**，`versionCode = 9`。0.4.1 的发布包为 `versionCode = 8`。Beta 标识适用于两个交付包。升级版与独立预览版使用同一份播放逻辑和发布证书。
 
-## 本机构建
+## 先选对包
 
-```bash
-./build-local.sh --offline :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
-node --test tools/player-script.test.mjs
+| 现有安装 | 推荐文件 | 结果 |
+| --- | --- | --- |
+| 旧调试版、来源不明确或希望保留旧版 | `Velune-1.0.0-beta.1-preview.apk` | 安装「Velune 预览版」，与旧版共存 |
+| 同证书的 0.4.1 正式版 | `Velune-1.0.0-beta.1.apk` | 沿用原包名更新，桌面名称变为 Velune |
+| 已装独立预览版 | 带 `-preview.apk` 后缀的新包 | 只更新预览版 |
+| 从源码参与开发 | `app-debug.apk` | 安装「Velune Dev」，与两个交付包分离 |
+
+0.4.0 及更早的调试包与 0.4.1 的发布证书不同。Android 会拒绝不同签名的同包名更新。若提示签名冲突，先保留旧版并使用独立预览包。卸载任何版本都会清除它的本地数据。独立预览版与升级版不共享最后观看频道或站点存储。
+
+下载或复制安装文件后，先在同目录核对校验值。macOS 使用 `shasum -a 256 -c SHA256SUMS`，Linux 可用 `sha256sum -c SHA256SUMS`。清单同时包含两个文件。只取一个文件时，单独计算 SHA‑256 与清单中的同名条目比较。
+
+```sh
+# 只选适用的一种安装方式，TV_SERIAL 设为已授权的目标设备
+adb -s "$TV_SERIAL" install -r Velune-1.0.0-beta.1-preview.apk
+
+# 已使用同一发布证书时才选择覆盖升级
+adb -s "$TV_SERIAL" install -r Velune-1.0.0-beta.1.apk
 ```
 
-已配置签名时，APK 为 `app/build/outputs/apk/release/app-release.apk`。交付副本为同目录的 `ZTV-0.4.1-release.apk`。签名校验使用 Build Tools 的 `apksigner verify --verbose --print-certs`。
+## 维护者构建
 
-发布证书 SHA-256 指纹：
+| Gradle 变体 | 应用 ID | 签名策略 |
+| --- | --- | --- |
+| debug | `com.example.cztvtv.dev` | 本机调试签名 |
+| preview | `com.example.cztvtv.preview` | 本机发布签名，缺少密钥时输出 unsigned |
+| release | `com.example.cztvtv` | 继承 0.4.1 的发布签名，缺少密钥时输出 unsigned |
+
+标准构建环境见[开发指南](DEVELOPMENT.md)。未配置签名时可以构建全部变体，只有 Debug 能直接安装。维护者从自己的安全备份恢复密钥和根目录的 `keystore.properties`。配置文件包含 `storeFile`、`keyAlias`、`storePassword` 与 `keyPassword` 四个字段，文件仅允许当前用户读取。密钥和密码应留在本地安全存储中。保持应用 ID、签名连续以及版本号递增，避免破坏旧用户的升级路径。
+
+```sh
+./gradlew --rerun-tasks :core:test :app:lintDebug :app:lintPreview :app:lintRelease \
+  :app:assembleDebug :app:assemblePreview :app:assembleRelease
+node --test tools/*.test.mjs
+python3 -m unittest discover -s tools -p 'test_*.py'
+python3 tools/release.py
+```
+
+[交付工具](../tools/release.py) 从 Gradle 输出元数据读取版本，复制两个包到临时目录，核对签名、应用 ID、版本号、桌面入口、调试标志、权限、播放器脚本、字体资源与授权文本。任一包不通过检查时，先前的交付副本保持不变。通过后在 `build/releases/1.0.0-beta.1/` 生成两个 APK 和 `SHA256SUMS`。校验工具不会联网，也不读取密钥或签名密码。
+
+[Android APK 签名验证](https://developer.android.com/tools/apksigner)须同时通过 v1、v2，且与 0.4.1 的证书 SHA‑256 一致。下面是公开证书指纹。
 
 ```text
 F4:EE:15:AF:05:36:25:64:26:5C:6A:1A:A0:F7:4B:9F:17:ED:F1:E9:6F:3D:42:8F:82:B8:35:00:12:E7:4A:16
 ```
 
-## 固定签名与备份
-
-本机发布密钥为 `.toolchain/release-signing/ztv-release.jks`，签名配置为项目根目录的 `keystore.properties`；两者均限制为当前用户可读写，并被 Git 忽略。配置通过 Gradle 的 `localRelease` signingConfig 读取，不在源码中保存密码。
-
-请将这两个文件一起保存到用户自己的安全备份中。后续版本继续使用同一密钥、相同应用 ID，并递增 `versionCode`，才能覆盖升级。不要重新生成密钥来编译更新包，也不要把密钥、密码或含密钥的备份上传到 GitHub。
-
-迁移到另一台开发机时，把密钥恢复到配置中的路径，并恢复 `keystore.properties`。文件格式如下，尖括号内容需填写真实值：
-
-```properties
-storeFile=.toolchain/release-signing/ztv-release.jks
-keyAlias=ztv-release
-storePassword=<本机保存的密码>
-keyPassword=<本机保存的密码>
+```sh
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs \
+  build/releases/1.0.0-beta.1/Velune-1.0.0-beta.1.apk
 ```
 
-新克隆只有源码，未恢复签名配置时，Gradle 只能生成 `app-release-unsigned.apk`，不能作为可安装正式版交付。
+## 发布检查表
 
-## 首次从调试版迁移
+- [ ] 更新 `versionCode` 与 `versionName`，同步[版本记录](../CHANGELOG.md)、安装示例和[本次说明](releases/v1.0.0-beta.1.md)。
+- [ ] 从干净的源码副本运行所有测试、三种构建和 Lint，确认未配置发布密钥时只产出未签名的 Preview 和 Release。
+- [ ] 在维护者本机完成签名、证书与文件核验。核对权限仍然只有网络。
+- [ ] 在可用的电视上验证预览包的桌面入口、直播、回看与返回、画质、遥控器、后台音频，以及官网限制和错误状态。升级测试只使用可安全更新的同证书安装。
+- [ ] 检查发布说明、目标提交、版本标签和交付文件散列。Beta 使用预发布标记，公开前再次检查草稿。发布工作不由 CI 自动执行。
 
-0.4.0 及之前的交付包为 Debug 签名，与本次 Release 证书不同。Android 不允许不同证书直接覆盖；首次换成正式版，需要先卸载旧测试版，再安装正式版。卸载会清除应用数据，电视桌面的收藏入口也可能需要重新添加；当前应用没有持久化的用户频道配置。
-
-```bash
-adb uninstall com.example.cztvtv
-adb install app/build/outputs/apk/release/ZTV-0.4.1-release.apk
-```
-
-以后正式版可直接覆盖安装：
-
-```bash
-adb install -r app/build/outputs/apk/release/ZTV-0.4.1-release.apk
-```
-
-源码保存在用户自己的 `Hv-vH/ZTV` 仓库，正式版本用同名 Git 标签定位；APK 与签名材料仅保存在本机。
+[返回首页](../README.md) · [性能与复现](PERFORMANCE.md)
