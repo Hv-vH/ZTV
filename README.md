@@ -6,6 +6,7 @@
 <p align="center"><strong>打开就看直播，错过的节目往上找。</strong></p>
 <p align="center">Android TV · Google TV　 /　 30 个频道　 /　 1.0.0 Beta 1</p>
 <p align="center">
+  <a href="https://github.com/Hv-vH/ZTV/releases">版本下载</a>　·　
   <a href="#开始观看">开始观看</a>　·　
   <a href="docs/REMOTE.md">遥控器与台号</a>　·　
   <a href="docs/PERFORMANCE.md">实机测量</a>　·　
@@ -31,7 +32,9 @@ Velune 是原「新蓝 TV」的下一版。它把[浙江广电](https://www.cztv
 
 ## 开始观看
 
-使用 Android TV 或 Google TV 设备，系统 API 23 及以上，需要可工作的系统 WebView 与网络。首次打开默认播放 **05 民生休闲**。已有旧调试版时建议先装独立预览版，两者可以共存。
+需要 Android TV 或 Google TV 设备、系统 API 23 及以上、可用的系统 WebView 和网络。首次打开默认播放 **05 民生休闲**。
+
+[Releases](https://github.com/Hv-vH/ZTV/releases) 列出已公开的安装包。已有旧调试版时建议先装文件名以 `-preview.apk` 结尾的独立预览版，保留原来的安装。开发分支可能早于公开版本，可按下方说明[从源码构建](#从源码构建)。
 
 1. **换台**　上下键切台，或直接输入频道号。输入 `24` 进入 CCTV‑13 新闻。
 2. **看刚才的节目**　按「菜单 → 右 → 上 → OK」。在央视节目单中，带回看标识的时段会从节目开始处播放。

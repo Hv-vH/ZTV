@@ -69,8 +69,8 @@ flowchart LR
 3. [WebPlayer](../app/src/main/java/com/example/cztvtv/WebPlayer.java) 持有一个前台 WebView，限制主页面的 HTTPS 主机、路径与回看参数。没有通用 JavaScript 到原生代码的桥。网页自己处理播放授权与媒体传输。
 4. [player.js](../app/src/main/assets/player.js) 在渲染器内复核当前页面，收起浏览器海报与控件，等待视频帧回调。缺少视频帧 API 时检查媒体就绪状态并等待两次动画帧。向宿主返回有大小上限的状态、时钟、分辨率及画质选项。
 5. 央视切台和回看优先沿用已加载的页面控件。开始切换后必须等待新媒体事件或新视频元素，丢弃旧帧。首帧还要匹配频道、直播或回看状态，以及回看日期和时钟。页面控件缺失或超时，回到官方页面导航。复用和重载共享一次启动期限。
-6. [PlaybackWatchdog](../core/src/main/java/tv/ztv/core/PlaybackWatchdog.java) 有独立计时器，即使网页不回调也能结束等待。启动最长约 24 秒。播放时间停滞约 5 秒显示缓冲，约 14 秒触发一次恢复，连续正常播放 60 秒后可再次恢复。主动暂停时挂起停滞检查。
-7. [ProgramAvailability](../core/src/main/java/tv/ztv/core/ProgramAvailability.java) 分开记录直播与回看限制。直播受限只关联当前时段，进入下一档后允许重新尝试。应用退到后台会取消播放任务，移除并销毁 WebView。重新打开会创建新的播放页面。
+6. [PlaybackWatchdog](../core/src/main/java/tv/ztv/core/PlaybackWatchdog.java) 有独立计时器，即使网页不回调也能结束等待。启动最长约 24 秒。播放时间停滞约 5 秒显示缓冲，约 14 秒触发一次恢复，连续正常播放 60 秒后可再次恢复。主动暂停时挂起停滞检查，并拦住网页延迟发出的播放事件。暂停不会修改网页的音量偏好。央视网页可能在控件初始化后重新加载静音偏好，播放适配器只在确认视频正在播放时恢复网页声音，系统音量仍由遥控器控制。
+7. [ProgramAvailability](../core/src/main/java/tv/ztv/core/ProgramAvailability.java) 分开记录直播与回看限制。直播受限只关联当前时段，进入下一档后允许重新尝试。从受限节目切走时，旧提示可能仍在页面上。若 1.5 秒后仍无法分辨提示属于哪一档，应用会打开新节目的官网页面独立核对。应用退到后台会取消播放任务，移除并销毁 WebView。重新打开会创建新的播放页面。
 
 ### 遥控器与界面
 
