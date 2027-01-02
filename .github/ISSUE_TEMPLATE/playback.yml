@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: Velune 版本与安装类型
-      placeholder: 例如 1.0.0 正式版
+      placeholder: 例如 1.1.0 正式版
     validations:
       required: true
   - type: input

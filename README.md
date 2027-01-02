@@ -4,9 +4,9 @@
 
 <h1 align="center">Velune</h1>
 <p align="center"><strong>打开就看直播，错过的节目往上找。</strong></p>
-<p align="center">Android TV · Google TV　 /　 30 个频道　 /　 正式版 1.0.0</p>
+<p align="center">Android TV · Google TV　 /　 30 个频道　 /　 正式版 1.1.0</p>
 <p align="center">
-  <a href="https://github.com/Hv-vH/ZTV/releases/download/v1.0.0/Velune-1.0.0.apk"><strong>下载正式版 APK</strong></a>　·　
+  <a href="https://github.com/Hv-vH/ZTV/releases/download/v1.1.0/Velune-1.1.0.apk"><strong>下载正式版 APK</strong></a>　·　
   <a href="#开始观看">开始观看</a>　·　
   <a href="docs/REMOTE.md">遥控器与台号</a>　·　
   <a href="docs/PERFORMANCE.md">实机测量</a>　·　
@@ -14,11 +14,11 @@
   <a href="docs/DEVELOPMENT.md">参与开发</a>
 </p>
 
-![电视实机上的央视节目单，左侧选台，右侧浏览时段，右上保留当前画面](docs/images/guide.jpg)
+![电视实机上的央视节目单，左侧选台，右侧浏览时段，连接直播时右上角保留频道封面](docs/images/guide-motion.jpg)
 
 Velune 原名「新蓝 TV」，把[浙江广电](https://www.cztv.com/liveTV/106)和[央视网](https://tv.cctv.com/live/index.shtml)的直播与节目单放在一起。打开应用，直接回到上次成功播放的频道。按菜单键，画面缩到右上角，浏览其他频道时声音和画面继续播放。
 
-> **1.1 开发预览**　当前分支加入连续缩放、可中途折返的遥控器焦点和随画面变化的玻璃面板。查看[新版界面与动效](docs/UI_DESIGN.md)和[测量结果](docs/PERFORMANCE.md)。上方下载链接仍指向 1.0.0 正式版。
+**1.1 新增**　按菜单时，直播画面平滑缩入小窗。再按一次就能中途折返。焦点跟随方向键滑动，日期和画质从对应按钮展开。[查看界面与动效](docs/UI_DESIGN.md) · [实机测量](docs/PERFORMANCE.md)
 
 | 观看方式 | 浙江 · 01–10 | 央视 · 11–30 |
 | --- | --- | --- |
@@ -36,9 +36,9 @@ Velune 原名「新蓝 TV」，把[浙江广电](https://www.cztv.com/liveTV/106
 
 需要 Android TV 或 Google TV 设备、系统 API 23 及以上、可用的系统 WebView 和网络。首次打开默认播放 **05 民生休闲**。
 
-[下载 Velune 1.0.0](https://github.com/Hv-vH/ZTV/releases/download/v1.0.0/Velune-1.0.0.apk) · [核对 SHA-256](https://github.com/Hv-vH/ZTV/releases/download/v1.0.0/SHA256SUMS) · [发行说明](https://github.com/Hv-vH/ZTV/releases/tag/v1.0.0)
+[下载 Velune 1.1.0](https://github.com/Hv-vH/ZTV/releases/download/v1.1.0/Velune-1.1.0.apk) · [核对 SHA-256](https://github.com/Hv-vH/ZTV/releases/download/v1.1.0/SHA256SUMS) · [发行说明](https://github.com/Hv-vH/ZTV/releases/tag/v1.1.0)
 
-同签名的 0.4.1 正式版可以直接升级。早期调试版可能和正式版签名不同，安装前请先看[升级说明](docs/RELEASE.md)。
+已安装同签名的 1.0.0 或 0.4.1 正式版时，可直接覆盖升级，保留上次观看的频道。早期调试版可能使用其他签名，安装前请看[升级说明](docs/RELEASE.md)。
 
 1. **换台**　上下键切台，或直接输入频道号。输入 `24` 进入 CCTV‑13 新闻。
 2. **看进度**　按 OK，焦点落在当前播放点。按下进入节目单、画质等选项，按上回到进度条。
@@ -47,7 +47,7 @@ Velune 原名「新蓝 TV」，把[浙江广电](https://www.cztv.com/liveTV/106
 5. **调画质**　央视直播按「OK → 下 → 右 → OK」。可选档位由网页提供。
 6. **返回与退出**　返回键逐层收起面板，回看时再按一次回到直播。全屏直播按返回会询问是否退出，默认选择「继续观看」。
 
-[完整按键与频道对照](docs/REMOTE.md) · [安装、签名与升级](docs/RELEASE.md) · [1.0.0 更新详情](docs/releases/v1.0.0.md)
+[完整按键与频道对照](docs/REMOTE.md) · [安装、签名与升级](docs/RELEASE.md) · [1.1.0 更新详情](docs/releases/v1.1.0.md)
 
 > 节目、清晰度和回看范围由播出方决定。部分时段可能受版权、地区或播出安排限制。Velune 是独立客户端，与播出方没有隶属关系。应用使用官方网页播放，不提供节目下载或独立直播源。
 
