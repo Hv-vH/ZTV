@@ -1,6 +1,5 @@
 package com.example.cztvtv;
 
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -13,16 +12,15 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
-import android.os.Build;
 import android.view.View;
-import android.view.animation.DecelerateInterpolator;
+
+import tv.ztv.core.Spring;
 
 /** Shared rendering primitives in a 960 × 540 design grid. Typography is rasterised at panel resolution. */
 abstract class TvCanvas extends View {
-    static final int INK = 0xff080b11, SURFACE = 0xff161b24, FROST = 0xfff7faff;
+    static final int INK = 0xff080b11, FROST = 0xfff7faff;
     static final int MUTED = 0xffa8b2c3, COOL = 0xff85d9ff, DIM = 0xff8591a6, DARK = 0xff10151e;
     static final int LINE = 0x2effffff, DARK_MUTED = 0xff465364;
-    static final DecelerateInterpolator EASE = new DecelerateInterpolator(2f);
     static final class Fonts {
         final Typeface regular;
         final Typeface strong;
@@ -46,53 +44,123 @@ abstract class TvCanvas extends View {
     private float scale;
     private float left;
     private float top;
-    private final ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
-    float focusProgress = 1f;
+    final Motion motion = new Motion(this, this::renderFrame);
+    final Spring presence;
+    final Spring pressure = motion.spring(31, .68, .004);
+    final Spring edgeX = motion.spring(28, .60, .04);
+    final Spring edgeY = motion.spring(28, .60, .04);
+    final Glass glass = new Glass();
+    private boolean open;
 
     TvCanvas(Context context, Fonts fonts) {
+        this(context, fonts, 27);
+    }
+
+    TvCanvas(Context context, Fonts fonts, float frequency) {
         super(context);
         this.fonts = fonts;
+        presence = motion.spring(frequency, 1, .0008);
         fontScale = Math.min(1.12f, Math.max(1f, getResources().getConfiguration().fontScale));
         setFocusable(true);
         setFocusableInTouchMode(true);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         setVisibility(GONE);
-        motion.setDuration(160);
-        motion.setInterpolator(EASE);
-        motion.addUpdateListener(value -> {
-            focusProgress = (float) value.getAnimatedValue();
-            invalidate();
-        });
     }
 
-    static boolean motionAllowed() {
-        return Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
+    static float unit(float t) { return Math.max(0, Math.min(1, t)); }
+    static float mix(float from, float to, float t) { return from + (to - from) * t; }
+    static int opacity(int color, float amount) {
+        return (color & 0xffffff) | (Math.round((color >>> 24) * unit(amount)) << 24);
+    }
+    static float smooth(float t) {
+        float u = unit(t);
+        return u * u * (3 - 2 * u);
     }
 
-    final void focusMoved(boolean smooth) {
-        motion.cancel();
-        focusProgress = 1f;
-        if (smooth && isShown() && motionAllowed()) motion.start();
-        invalidate();
+    // Key routing follows the user's latest command, even during a closing animation.
+    final boolean open() { return open; }
+
+    final void press() {
+        pressure.kick(67, 74);
+        motion.start();
+    }
+
+    final void edge(boolean horizontal, int direction) {
+        (horizontal ? edgeX : edgeY).kick(266 * direction, 290);
+        motion.start();
     }
 
     void reveal() {
-        boolean hidden = getVisibility() != VISIBLE;
+        open = true;
         setVisibility(VISIBLE);
-        if (hidden && motionAllowed()) {
-            setAlpha(0.72f);
-            animate().alpha(1f).setDuration(160).setInterpolator(EASE).start();
-        }
-        requestFocus();
-        invalidate();
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (isFocusable()) requestFocus();
+        presence.to(1);
+        renderFrame();
+        motion.start();
     }
 
     void hide() {
-        animate().cancel();
-        motion.cancel();
-        focusProgress = 1;
-        setAlpha(1);
+        if (!open) return;
+        open = false;
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        presence.to(0);
+        motion.start();
+    }
+
+    final void dismissNow() {
+        hide();
+        motion.finish();
         setVisibility(GONE);
+    }
+
+    // A loading cover must never expose a page before its verified video frame.
+    final void coverNow(boolean show) {
+        open = show;
+        setVisibility(show ? VISIBLE : GONE);
+        presence.snap(show ? 1 : 0);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        dismissNow();
+        super.onDetachedFromWindow();
+    }
+
+    private void renderFrame() {
+        float value = presence.value();
+        transition(value);
+        if (!open && value == 0 && !presence.moving()) {
+            setVisibility(GONE);
+        } else {
+            invalidate();
+        }
+    }
+
+    void transition(float amount) {
+        setAlpha(Math.max(.025f, smooth(amount * 1.18f)));
+        setTranslationY((1 - amount) * getHeight() * .053f);
+    }
+
+    /** Grow the surface out of its source. Clip the content instead of stretching the glyphs. */
+    final int expand(Canvas c, float amount, float anchorX, float anchorY, float anchorW,
+                     float x, float y, float w, float h, boolean overText) {
+        float t = unit(amount);
+        int save = c.save();
+        c.drawColor(((int) (t * 126) << 24) | 0x00040c16);
+        float left = mix(anchorX, x, t);
+        float top = mix(anchorY - 19, y, t);
+        float width = mix(anchorW, w, t);
+        float height = mix(38, h, t);
+        float radius = mix(19, 23, t);
+        if (overText) box(c, left, top, width, height, radius, 0xf5121a27);
+        glass.sheet(c, left, top, width, height, radius, (1 - t) * 1.7f);
+        if (t < 1) {
+            glass.clip(c, left, top, width, height, radius);
+            c.translate(left - x + (width - w) / 2, top - y + (height - h) / 2);
+            c.scale(.90f + .10f * t, .90f + .10f * t, x + w / 2, y + h / 2);
+            c.saveLayerAlpha(x, y, x + w, y + h, Math.round(255 * smooth((t - .28f) / .65f)));
+        }
+        return save;
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -116,7 +184,12 @@ abstract class TvCanvas extends View {
     }
 
     final void shade(Canvas c, Shader shader) {
-        paint.setColor(Color.WHITE);
+        shade(c, shader, 1);
+    }
+
+    final void shade(Canvas c, Shader shader, float alpha) {
+        if (alpha <= 0) return;
+        paint.setColor(opacity(Color.WHITE, alpha));
         paint.setShader(shader);
         c.drawRect(-120, -120, 1080, 660, paint);
         paint.setShader(null);
@@ -133,8 +206,12 @@ abstract class TvCanvas extends View {
     }
 
     final void picture(Canvas c, Bitmap bitmap, float x, float y, float w, float h) {
+        picture(c, bitmap, x, y, w, h, 1);
+    }
+
+    final void picture(Canvas c, Bitmap bitmap, float x, float y, float w, float h, float alpha) {
         bounds.set(x, y, x + w, y + h);
-        paint.setColor(Color.WHITE);
+        paint.setColor(opacity(Color.WHITE, alpha));
         c.drawBitmap(bitmap, null, bounds, paint);
     }
 

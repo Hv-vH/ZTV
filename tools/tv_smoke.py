@@ -37,11 +37,16 @@ def measurements(log, before, after, gfx):
 
     bind = numbers(r"VeluneMenu:\s+open bindUs=(\d+)", log)
     draw = numbers(r"VeluneMenu:\s+keyToDrawMs=(\d+)", log)
+    travel = numbers(r"VeluneMenu:\s+travelMs=(\d+)", log)
+    reveal = numbers(r"VeluneMenu:\s+travelMs=\d+ reveal90Ms=(\d+)", log)
     return {
         "firstBindUs": bind[0] if bind else None,
         "opens": len(bind), "draws": len(draw),
         "medianBindUs": median(bind) if bind else None,
         "medianKeyToDrawMs": median(draw) if draw else None,
+        "reveals": len(reveal),
+        "medianFirstTravelMs": median(travel) if travel else None,
+        "medianReveal90Ms": median(reveal) if reveal else None,
         "before": memory(before), "after": memory(after),
         "frames": last(r"Total frames rendered:\s*(\d+)", gfx),
         "janky": last(r"Janky frames:\s*(\d+)", gfx),

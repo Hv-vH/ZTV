@@ -19,12 +19,16 @@ final class NumberView extends TvCanvas {
     void show(int value) {
         digit = Integer.toString(value);
         setContentDescription("频道 " + digit);
-        setVisibility(VISIBLE);
-        invalidate();
+        reveal();
+    }
+
+    @Override void transition(float amount) {
+        setAlpha(amount);
+        setTranslationY((amount - 1) * getHeight() * .03f);
     }
 
     @Override void drawScreen(Canvas c) {
-        box(c, 797, 32, 119, 50, 12, 0xf0101622);
+        glass.sheet(c, 797, 32, 119, 50, 17, 1 - presence.value());
         text(c, "频道", 814, 57, 14, fonts.strong, MUTED);
         text(c, digit, 865, 56, 26, fonts.numeric, FROST);
         box(c, 884, 67, 14, 2, 1, COOL);

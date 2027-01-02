@@ -1,5 +1,38 @@
 # 电视性能与复现
 
+## Velune 1.1 开发预览 · 2027 年 1 月 2 日
+
+同一台 Android 11 电视，x86_64、8 GB、1920 × 1080、WebView 137，系统动画倍率为 0.3。应用对非零倍率设置了 0.82 倍的下限。这次分开记录交互响应、动效进度和绘制负担。
+
+| 场景 | 实测值 | 取样范围 |
+| --- | --- | --- |
+| 按键到首次记录菜单绘制指令 | 中位数 11 ms | 05 民生休闲，19 次常规打开 |
+| 到达 1% / 90% 行程 | 中位数 15 / 176 ms | 同一轮 19 次，全部越过两个阈值 |
+| 菜单界面帧耗时 | P99 9 ms，慢帧 4 / 1,385 | 常规开合阶段，未录屏 |
+| 进度条、画质与退出确认 | P99 9 ms，慢帧 2 / 350 | CCTV‑13，原生虚化开启时单独取样 |
+| 快速开合 | 100 轮，随后正常打开 | 同一进程，首帧只记录到一次，结束时仍在播放 |
+| View / WebView | 15 / 2 | 常规开合前、后、快速开合后均相同 |
+| 应用进程 PSS | 136,338 → 157,947 → 155,535 KiB | 三次采样，不含独立网页渲染进程 |
+
+菜单数据采自引入弹簧与移动预览窗后的开发构建。播放控件的虚化随后改为原生分级采样，控件单独测量。菜单不启用视频虚化。常规开合后的 PSS 比下方 1.0.0 同阶段样本高约 17.6 MiB。另一组分批开合中，首次 6 轮后约 152.3 MiB，再开合两批后约 151.5 MiB。长期占用还需要持续观察。
+
+首次记录绘制指令时，画面可能还没有移动。1% 和 90% 指播放窗口从全屏到预览位置的移动比例，记录于原生菜单的绘制回调。计时从 Android 按键时间戳开始，不含物理遥控器传输、最终合成和面板扫描。不同轮次有波动，早期 8 轮样本曾有 25 / 585 个慢帧、P99 20 ms。
+
+**画面还原**　CCTV‑13 进入回看后暂停，收起面板截屏，再打开并收起面板。两次 1920 × 1080 截屏逐像素比较，差异为 0。实机覆盖 Android 11 的原生分级采样路径。Android 12 及以上的额外模糊路径和 Android 6–9 的降级路径需要在对应系统上另验。
+
+## 复现实机交互检查
+
+选一台已授权且空闲的电视。测试会短暂切换画面并播放声音，需要 Dev 版默认台或最近成功观看的频道可以出画。只有 CCTV 页面提供画质选项时才检查画质面板。
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s "$TV_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$TV_SERIAL" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$TV_SERIAL" shell am instrument -w com.example.cztvtv.dev.test/com.example.cztvtv.MotionChecks
+```
+
+[MotionChecks](../app/src/androidTest/java/com/example/cztvtv/MotionChecks.java) 只向持有窗口焦点的 Dev Activity 派发按键。它检查菜单中途反向、连续浏览与循环、刷新返回节目、日期和画质弹窗、进度条、零动画倍率、退出默认项以及收起后的空闲状态。零倍率在测试对象中模拟。成功时输出 `verified` 列表并返回 `INSTRUMENTATION_CODE: -1`。在 `-w` 后加 `-e demo true` 可以单独演示遥控器操作。
+
 ## Velune 1.0.0 · 2027 年 1 月 1 日
 
 在 Android 11、x86_64、8 GB 内存、WebView 137 的电视上测量。以下耗时来自开发构建。频道可用性、网络和站点初始化耗时都会变化。预热时间和按下确认后还需等待的时间分开计算。

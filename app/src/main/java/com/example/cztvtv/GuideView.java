@@ -3,8 +3,6 @@ package com.example.cztvtv;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.LinearGradient;
-import android.graphics.Shader;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
@@ -17,6 +15,7 @@ import tv.ztv.core.GuideCursor;
 import tv.ztv.core.ProgramAvailability;
 import tv.ztv.core.ProgramGuide;
 import tv.ztv.core.ProgramGuideManager;
+import tv.ztv.core.Spring;
 import tv.ztv.core.Tune;
 
 import static tv.ztv.core.GuideCursor.Area.*;
@@ -30,7 +29,14 @@ final class GuideView extends TvCanvas {
     private static final float X = 42, DIVIDER = 331, GUIDE_X = 355, END = 918;
     private static final String[] GROUP_COUNTS = {
             String.valueOf(Channel.FIRST_CCTV), String.valueOf(Channel.ALL.size() - Channel.FIRST_CCTV)};
-    private final LinearGradient panel = new LinearGradient(0,200,0,540,0xff080b11,0xff0c1019,Shader.TileMode.CLAMP);
+    private final ViewingStage viewingStage;
+    private final FocusLens focus = new FocusLens(this);
+    private final FocusLens dateFocus = new FocusLens(this);
+    private final Spring channelScroll = motion.spring(36, .90, .001);
+    private final Spring programScroll = motion.spring(36, .90, .001);
+    private final Spring network = motion.spring(33, .82, .001);
+    private final Spring calendar = motion.spring(26, .91, .001);
+    private final Spring refresh = motion.spring(23, .92, .06);
     private final ProgramGuideManager manager;
     final GuideCursor cursor = new GuideCursor();
     private final String[] titles = new String[Channel.ALL.size()];
@@ -44,16 +50,23 @@ final class GuideView extends TvCanvas {
     private String name, status, clock, onAirTime;
     private float progress;
     private int channelStart, programStart;
-    private float fromY, targetY;
-    private boolean movingChannels;
+    private int networkStart = -1;
+    private int programChannel = -1;
+    private int programDay = -1;
+    private float dateWidth;
+    private String dateLabel;
     private String footer;
     private long menuKeyTime;
+    private long revealTime;
+    private long firstTravelMs;
     private final ArrayDeque<String> measurements = BuildConfig.DEBUG ? new ArrayDeque<>() : null;
     private final ProgramAvailability availability;
     private WebPlayer.Stage stage;
 
-    GuideView(Context context, Fonts fonts, ProgramGuideManager manager, ProgramAvailability availability) {
-        super(context, fonts);
+    GuideView(Context context, Fonts fonts, ProgramGuideManager manager,
+              ProgramAvailability availability, ViewingStage viewingStage) {
+        super(context, fonts, 20);
+        this.viewingStage = viewingStage;
         this.manager = manager;
         this.availability = availability;
         for (int i = 0; i < badges.length; i++) {
@@ -64,9 +77,15 @@ final class GuideView extends TvCanvas {
     void show(Tune tune, WebPlayer.Stage stage, long eventTime) {
         watch(tune, stage);
         cursor.open(tune, now);
-        channelStart = programStart = -1;
-        menuKeyTime = eventTime;
-        update(false);
+        if (getVisibility() != VISIBLE) {
+            channelStart = programStart = -1;
+            calendar.snap(0);
+        }
+        if (BuildConfig.DEBUG) {
+            menuKeyTime = revealTime = eventTime;
+            firstTravelMs = -1;
+        }
+        update();
         reveal();
     }
 
@@ -93,7 +112,7 @@ final class GuideView extends TvCanvas {
         return Math.max(0, Math.min(position - VISIBLE_ROWS / 2, count - VISIBLE_ROWS));
     }
 
-    void update(boolean smooth) {
+    void update() {
         now = System.currentTimeMillis();
         cursor.rollover(now);
         ProgramGuideManager.State state = manager.state(cursor.channel().code, cursor.daysAgo());
@@ -102,23 +121,27 @@ final class GuideView extends TvCanvas {
         int oldChannels = channelStart, oldPrograms = programStart;
         channelStart = cursor.firstIndex() + viewport(cursor.index() - cursor.firstIndex(), cursor.count());
         programStart = g == null ? 0 : viewport(cursor.row(), g.programs.size());
-        boolean channels = cursor.area() == CHANNELS;
-        int position = channels ? cursor.index() - channelStart : cursor.row() - programStart;
-        float next = FIRST_Y + STEP * position;
-        boolean move = smooth && (channels || cursor.area() == PROGRAMS) && channels == movingChannels
-                && (channels ? oldChannels == channelStart : oldPrograms == programStart)
-                && next != targetY && Math.abs(next - targetY) <= STEP;
-        // Keep the dark selected text on its own light background throughout the motion.
-        fromY = move ? next + Math.signum(targetY - next) * 4 : next;
-        targetY = next;
-        movingChannels = channels;
+        boolean first = oldChannels < 0;
+        boolean newGroup = networkStart != cursor.firstIndex();
+        boolean changed = cursor.index() != programChannel || cursor.daysAgo() != programDay;
+        if (first || newGroup || Math.abs(oldChannels - channelStart) > 2) channelScroll.snap(channelStart);
+        else channelScroll.to(channelStart);
+        if (first || changed || Math.abs(oldPrograms - programStart) > 2) programScroll.snap(programStart);
+        else programScroll.to(programStart);
+        networkStart = cursor.firstIndex();
+        programChannel = cursor.index();
+        programDay = cursor.daysAgo();
+        int tab = cursor.channel().isCctv() ? 1 : 0;
+        if (first) network.snap(tab);
+        else network.to(tab);
         if (dateStart != ProgramGuide.dayStart(now)) {
             dateStart = ProgramGuide.dayStart(now);
             for (int i = 0; i < dates.length; i++) dates[i] = ProgramGuide.displayDayLabel(dateStart - i * ProgramGuide.DAY);
             today = dates[0];
         }
         clock = ProgramGuide.displayTime(now);
-        for (int i = channelStart; i < channelStart + VISIBLE_ROWS; i++) {
+        for (int i = Math.max(networkStart, channelStart - 3);
+             i < Math.min(networkStart + cursor.count(), channelStart + VISIBLE_ROWS + 3); i++) {
             titles[i] = manager.currentTitle(Channel.ALL.get(i).code);
         }
         updateHero();
@@ -143,9 +166,13 @@ final class GuideView extends TvCanvas {
         }
         if (!accessible.contentEquals(getContentDescription() == null ? "" : getContentDescription())) {
             setContentDescription(accessible);
-            if (isShown()) sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
+            if (open()) sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
         }
-        focusMoved(move);
+        dateLabel = cursor.daysAgo() == 0 ? "今天" : dates[cursor.daysAgo()];
+        dateWidth = width(dateLabel, 14, fonts.regular) + 48;
+        placeFocus(first, count);
+        if (open()) motion.start();
+        invalidate();
     }
 
     private void updateHero() {
@@ -183,11 +210,56 @@ final class GuideView extends TvCanvas {
         return ProgramGuide.displayTime(start) + " – " + ProgramGuide.displayEnd(start, end);
     }
 
+    private void placeFocus(boolean first, int count) {
+        boolean datesOpen = cursor.area() == CALENDAR;
+        calendar.to(datesOpen ? 1 : 0);
+        if (datesOpen) {
+            dateFocus.place(617, 153 + cursor.highlightedDay() * 46, 290, 42, calendar.value() == 0);
+        }
+        switch (cursor.area()) {
+            case NETWORK:
+                focus.place(X - 9 + network.target() * 85, 201, 81, 34, first); break;
+            case REFRESH:
+                focus.place(END - 75, 201, 77, 34, first); break;
+            case DATE: case CALENDAR:
+                focus.place(END - 86 - dateWidth, 201, dateWidth, 34, first); break;
+            case PROGRAMS:
+                if (count == 0) focus.place(500, 344, 268, 46, first);
+                else focus.place(GUIDE_X - 8, FIRST_Y + STEP * (cursor.row() - programStart),
+                        END - GUIDE_X + 8, 46, first);
+                break;
+            default:
+                focus.place(X - 8, FIRST_Y + STEP * (cursor.index() - channelStart), DIVIDER - X - 12, 46, first);
+        }
+    }
+
+    void move(boolean horizontal, int delta) {
+        GuideCursor.Area area = cursor.area();
+        int index = cursor.index(), row = cursor.row(), day = cursor.highlightedDay();
+        if (horizontal) cursor.horizontal(delta);
+        else cursor.vertical(delta);
+        if (cursor.area() == area && cursor.index() == index && cursor.row() == row && cursor.highlightedDay() == day) {
+            edge(horizontal, delta);
+        }
+        update();
+    }
+
+    void refreshPressed() {
+        if (!refresh.moving()) refresh.snap(0);
+        refresh.to(360);
+        motion.start();
+    }
+
+    @Override void transition(float amount) {
+        viewingStage.preview(amount);
+        setAlpha(Math.max(.025f, smooth((amount - .08f) / .89f)));
+    }
+
     @Override void drawScreen(Canvas c) {
-        paint.setShader(panel);
-        paint.setColor(FROST);
-        c.drawRect(-100,207,1060,620,paint);
-        paint.setShader(null);
+        int page = c.save();
+        float distance = 1 - presence.value();
+        if (distance > 0) viewingStage.keepPreviewClear(c);
+        c.translate(-26 * distance, 0);
         brand(c, X, 33);
         box(c, X + 126, 25, .8f, 17, .4f, 0x52ffffff);
         text(c, today, X + 146, 34, 13, fonts.regular, 0xffcbd5e5);
@@ -201,66 +273,80 @@ final class GuideView extends TvCanvas {
             box(c, X + 104, 152, 148 * progress, 3, 2, COOL);
             dot(c, X + 104 + progress * 148, 153.5f, 3, FROST);
         }
-        drawHeadings(c);
+        c.translate(26 * distance, distance * 68);
+        glass.sheet(c, 21, 177, 918, 311, 24, distance);
         box(c, X, 225, END - X, .6f, 0, LINE);
         box(c, DIVIDER, 238, .5f, 236, 0, LINE);
-        for (int row = 0; row < VISIBLE_ROWS; row++) {
-            drawChannel(c, channelStart + row, FIRST_Y + STEP * row);
-        }
-        drawSchedule(c);
+        if (cursor.area() != NETWORK) box(c, X + 85 * network.value(), 222, 32, 2.5f, 1, COOL);
+        drawRows(c, false);
+        float flow = cursor.area() == CHANNELS ? channelScroll.speed() :
+                cursor.area() == PROGRAMS ? programScroll.speed() : 0;
+        focus.draw(c, 15, 1, flow);
+        int glassInk = focus.clip(c);
+        drawRows(c, true);
+        c.restoreToCount(glassInk);
         drawFooter(c);
-        if (cursor.area() == CALENDAR) drawDates(c);
+        c.restoreToCount(page);
+        if (calendar.value() > 0) drawDates(c);
         if (BuildConfig.DEBUG && menuKeyTime != 0) {
             measure("VeluneMenu", "keyToDrawMs=" + (SystemClock.uptimeMillis() - menuKeyTime));
             menuKeyTime = 0;
         }
+        if (BuildConfig.DEBUG && revealTime != 0 && open()) {
+            long elapsed = SystemClock.uptimeMillis() - revealTime;
+            if (firstTravelMs < 0 && presence.value() >= .01f) firstTravelMs = elapsed;
+            if (presence.value() >= .9f) {
+                measure("VeluneMenu", "travelMs=" + firstTravelMs + " reveal90Ms=" + elapsed);
+                revealTime = 0;
+            }
+        }
     }
 
-    private void drawHeadings(Canvas c) {
+    private void drawRows(Canvas c, boolean ink) {
+        if (!ink || focus.covers(X - 10, 201, END - X + 15, 36)) drawHeadings(c, ink);
+        int save = c.save();
+        c.clipRect(23, 229, 937, 483);
+        float offset = channelScroll.value();
+        int start = Math.max(networkStart, (int) Math.floor(offset));
+        int finish = Math.min(networkStart + cursor.count(), start + VISIBLE_ROWS + 1);
+        for (int index = start; index < finish; index++) {
+            float y = FIRST_Y + STEP * (index - offset);
+            if (!ink || focus.covers(X - 8, y, DIVIDER - X - 12, 46)) drawChannel(c, index, y, ink);
+        }
+        if (!ink || focus.covers(GUIDE_X - 8, 356, END - GUIDE_X + 8, 258)) drawSchedule(c, ink);
+        c.restoreToCount(save);
+    }
+
+    private void drawHeadings(Canvas c, boolean ink) {
         boolean national = cursor.channel().isCctv();
         for (int i = 0; i < 2; i++) {
             boolean selected = (i == 1) == national;
-            boolean focus = selected && cursor.area() == NETWORK;
             float x = X + i * 85;
-            if (focus) box(c, x - 8, 185, 82, 33, 10, FROST);
-            else if (selected) box(c, x, 222, 32, 2.5f, 1, COOL);
             text(c, i == 0 ? "浙江" : "央视", x, 201, 17, fonts.strong,
-                    focus ? DARK : selected ? FROST : MUTED);
+                    ink ? DARK : selected ? FROST : MUTED);
             text(c, GROUP_COUNTS[i], x + 43, 202, 12, fonts.numeric,
-                    focus ? DARK_MUTED : selected ? COOL : DIM);
+                    ink ? DARK_MUTED : selected ? COOL : DIM);
         }
-        fit(c, cursor.channel().title, GUIDE_X, 201, 278, 18, fonts.strong, FROST);
+        fit(c, cursor.channel().title, GUIDE_X, 201, 278, 18, fonts.strong, ink ? DARK : FROST);
         if (national) {
-            boolean selected = cursor.area() == DATE;
-            String day = cursor.daysAgo() == 0 ? "今天" : dates[cursor.daysAgo()];
-            float w = width(day, 14, fonts.regular) + 45;
-            if (selected) box(c, END - 86 - w, 185, w, 32, 10, FROST);
-            glyph(c, "calendar", END - 70 - w, 201, selected ? DARK : MUTED);
-            text(c, day, END - 56 - w, 201, 14, fonts.regular, selected ? DARK : FROST);
+            glyph(c, "calendar", END - 69 - dateWidth, 201, ink ? DARK : MUTED);
+            text(c, dateLabel, END - 54 - dateWidth, 201, 14, fonts.regular, ink ? DARK : FROST);
             box(c, END - 81, 193, .6f, 16, .3f, LINE);
-        } else {
-            right(c, "今天", END - 95, 201, 14, fonts.regular, MUTED);
-        }
-        boolean refresh = cursor.area() == REFRESH;
-        if (refresh) box(c, END - 73, 185, 75, 32, 10, FROST);
-        glyph(c, "refresh", END - 55, 201, refresh ? DARK : MUTED);
-        text(c, "刷新", END - 40, 201, 14, fonts.regular, refresh ? DARK : FROST);
+        } else right(c, "今天", END - 95, 201, 14, fonts.regular, ink ? DARK : MUTED);
+        int save = c.save();
+        c.rotate(refresh.value(), END - 55, 201);
+        glyph(c, "refresh", END - 55, 201, ink ? DARK : MUTED);
+        c.restoreToCount(save);
+        text(c, "刷新", END - 40, 201, 14, fonts.regular, ink ? DARK : FROST);
     }
 
-    private void focus(Canvas c, float x, float w) {
-        float y = fromY + (targetY - fromY) * focusProgress;
-        box(c, x, y - 22, w, 46, 11, 0x65000000);
-        box(c, x, y - 23, w, 46, 11, FROST);
-    }
-
-    private void drawChannel(Canvas c, int index, float y) {
+    private void drawChannel(Canvas c, int index, float y, boolean focused) {
         Channel channel = Channel.ALL.get(index);
-        boolean selected = cursor.index() == index;
-        boolean focused = selected && cursor.area() == CHANNELS;
         boolean active = watching.channel == channel && (stage == WebPlayer.Stage.PLAYING
                 || stage == WebPlayer.Stage.PAUSED);
-        if (focused) focus(c, X - 8, DIVIDER - X - 12);
-        else if (selected) box(c, X - 8, y - 23, DIVIDER - X - 12, 46, 11, 0x20ffffff);
+        if (!focused && cursor.index() == index && cursor.area() != CHANNELS) {
+            glass.button(c, X - 8, y - 23, DIVIDER - X - 12, 46, 14);
+        }
         int primary = focused ? DARK : FROST;
         int secondary = focused ? DARK_MUTED : MUTED;
         float x = X + 6;
@@ -285,33 +371,33 @@ final class GuideView extends TvCanvas {
         return availability.restricted(cursor.channel(), guide, index, now);
     }
 
-    private void drawSchedule(Canvas c) {
+    private void drawSchedule(Canvas c, boolean focused) {
         ProgramGuide g = cursor.guide();
         if (g == null || g.programs.isEmpty()) {
             ProgramGuideManager.State state = manager.state(cursor.channel().code, cursor.daysAgo());
             String msg = state.loading() || state.lastAttemptMissing() ? "正在获取节目单…"
                     : state.failed() ? "节目单暂时无法获取" : "当天暂无节目";
-            center(c, msg, 634, 344, 18, fonts.strong, FROST);
-            center(c, "可继续切台，或按右键选择刷新", 634, 375, 13, fonts.regular, MUTED);
+            center(c, msg, 634, 344, 18, fonts.strong, focused ? DARK : FROST);
+            center(c, "可继续切台，或按右键选择刷新", 634, 384, 13, fonts.regular, focused ? DARK_MUTED : MUTED);
             return;
         }
         int current = g.currentIndex(now);
-        for (int i = 0; i < VISIBLE_ROWS; i++) {
-            int index = programStart + i;
-            if (index >= g.programs.size()) break;
+        float offset = programScroll.value();
+        int first = Math.max(0, (int) Math.floor(offset));
+        int last = Math.min(g.programs.size(), first + VISIBLE_ROWS + 1);
+        for (int index = first; index < last; index++) {
+            float y = FIRST_Y + (index - offset) * STEP;
+            if (focused && !focus.covers(GUIDE_X - 8, y, END - GUIDE_X + 8, 46)) continue;
             ProgramGuide.Program p = g.programs.get(index);
-            float y = FIRST_Y + i * STEP;
-            boolean focused = cursor.area() == PROGRAMS && cursor.row() == index;
             boolean live = current == index && !isRestricted(g, index);
             boolean past = g.endTime(index) <= now;
-            if (focused) focus(c, GUIDE_X - 8, END - GUIDE_X + 8);
             int time = focused ? DARK_MUTED : live ? COOL : MUTED;
             int title = focused ? DARK : live ? FROST : past ? 0xffb4bdcb : 0xffdbe1ec;
             text(c, ProgramGuide.displayTime(p.startTime), GUIDE_X + 5, y - 8, 15, fonts.numeric, time);
             text(c, ProgramGuide.displayEnd(p.startTime, g.endTime(index)), GUIDE_X + 5, y + 10, 11.5f, fonts.numeric,
                     focused ? DARK_MUTED : DIM);
             float x = GUIDE_X + 73;
-            multiline(c, p.title, x, y, END - x - 86, 16, live || focused ? fonts.strong : fonts.regular,
+            multiline(c, p.title, x, y, END - x - 86, 16, live ? fonts.strong : fonts.regular,
                     title, 2, 18);
             if (live) {
                 signal(c, END - 66, y, focused ? 0xff12679a : COOL);
@@ -323,7 +409,6 @@ final class GuideView extends TvCanvas {
     }
 
     private void drawFooter(Canvas c) {
-        box(c, X, 487, END - X, .6f, 0, LINE);
         float x = X;
         switch (cursor.area()) {
             case NETWORK:
@@ -356,14 +441,21 @@ final class GuideView extends TvCanvas {
     }
 
     private void drawDates(Canvas c) {
-        c.drawColor(0x9e00030c);
-        box(c, 604, 64, 316, 415, 20, SURFACE);
+        int save = expand(c, calendar.value(), END - 86 - dateWidth, 201, dateWidth,
+                604, 64, 316, 415, true);
         text(c, "节目日期", 630, 102, 22, fonts.strong, FROST);
         right(c, "北京时间", 893, 104, 13, fonts.regular, MUTED);
+        dateLabels(c, false);
+        dateFocus.draw(c, 15, 1);
+        dateFocus.clip(c);
+        dateLabels(c, true);
+        c.restoreToCount(save);
+    }
+
+    private void dateLabels(Canvas c, boolean focused) {
         for (int day = 0; day < dates.length; day++) {
             float y = 153 + day * 46;
-            boolean focused = day == cursor.highlightedDay();
-            if (focused) box(c, 617, y - 21, 290, 42, 11, FROST);
+            if (focused && !dateFocus.covers(617, y, 290, 42)) continue;
             text(c, dates[day], 632, y, 16, fonts.strong, focused ? DARK : FROST);
             if (day < 3) right(c, shortDays[day], 863, y, 13, fonts.regular, focused ? DARK_MUTED : MUTED);
             if (day == cursor.daysAgo()) glyph(c, "check", 884, y, focused ? DARK : COOL);

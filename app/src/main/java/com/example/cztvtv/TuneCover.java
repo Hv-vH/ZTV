@@ -7,7 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Shader;
-import android.view.animation.LinearInterpolator;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import tv.ztv.core.ProgramGuide;
 import tv.ztv.core.Tune;
 
@@ -24,8 +24,7 @@ final class TuneCover extends TvCanvas {
     private Tune tune;
     private String primary, secondary, status, help;
     private boolean waiting;
-    private boolean compact;
-    private float phase = .5f;
+    private float compact, phase = .5f;
 
     TuneCover(Context context, Fonts fonts) {
         super(context, fonts);
@@ -33,7 +32,7 @@ final class TuneCover extends TvCanvas {
         pulse.setDuration(1080);
         pulse.setRepeatMode(ValueAnimator.REVERSE);
         pulse.setRepeatCount(ValueAnimator.INFINITE);
-        pulse.setInterpolator(new LinearInterpolator());
+        pulse.setInterpolator(new AccelerateDecelerateInterpolator());
         pulse.addUpdateListener(animation -> {
             phase = (float) animation.getAnimatedValue();
             invalidate();
@@ -43,17 +42,21 @@ final class TuneCover extends TvCanvas {
     void art(boolean national, Bitmap image) {
         if (national) city = image;
         else river = image;
-        if (isShown()) invalidate();
+        if (open()) invalidate();
     }
 
     Bitmap art() {
         return tune != null && tune.channel.isCctv() ? city : river;
     }
 
-    void preview(boolean value) {
-        compact = value;
-        setImportantForAccessibility(value ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_YES);
-        invalidate();
+    void preview(float amount) {
+        float next = smooth((amount - .32f) / .55f);
+        if (compact == next) return;
+        if ((next > .5f) != (compact > .5f)) {
+            setImportantForAccessibility(next > .5f ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_YES);
+        }
+        compact = next;
+        if (open()) invalidate();
     }
 
     void show(Tune tune, Stage stage, String program, boolean motion) {
@@ -76,14 +79,17 @@ final class TuneCover extends TvCanvas {
         help = waiting ? "菜单  选择频道" : replay ? "OK  重试       返回  看直播" : "OK  重试       菜单  选择频道";
         if (stage == Stage.RESTRICTED) help = replay ? "返回  看直播       菜单  选择其他节目" : "菜单  选择其他频道";
         setContentDescription(primary + "  " + status + "  " + help);
-        setVisibility(VISIBLE);
+        coverNow(true);
         animateMotion(motion);
         invalidate();
     }
 
     void animateMotion(boolean enabled) {
-        if (enabled && waiting && isShown() && motionAllowed()) {
-            if (!pulse.isStarted()) pulse.start();
+        if (enabled && waiting && open() && Motion.durationScale(getContext()) > 0) {
+            if (!pulse.isStarted()) {
+                pulse.setDuration(Motion.duration(getContext(), 1080));
+                pulse.start();
+            }
         } else {
             pulse.cancel();
             phase = .5f;
@@ -92,19 +98,32 @@ final class TuneCover extends TvCanvas {
 
     @Override void hide() {
         animateMotion(false);
-        super.hide();
+        coverNow(false);
     }
+
+    @Override void transition(float amount) { /* synchronous cover */ }
 
     @Override void drawScreen(Canvas c) {
         c.drawColor(INK);
         if (tune == null) return;
         Bitmap art = art();
         if (art != null) picture(c, art, 0, 0, 960, 540);
-        if (compact) {
-            c.drawColor(0x46060a10);
-            picture(c, fonts.mark, 388, 178, 184, 184);
-            return;
+        // Use the same progress as the video window, even on a mid-flight reversal.
+        // The opaque artwork stays in place until the player verifies a frame.
+        if (compact < 1) {
+            int save = c.getSaveCount();
+            if (compact > 0) c.saveLayerAlpha(0, 0, 960, 540, Math.round(255 * (1 - compact)));
+            drawDetails(c);
+            c.restoreToCount(save);
         }
+        if (compact > 0) {
+            c.drawColor(opacity(0x46060a10, compact));
+            float half = 72 + 20 * compact;
+            picture(c, fonts.mark, 480 - half, 270 - half, 2 * half, 2 * half, compact);
+        }
+    }
+
+    private void drawDetails(Canvas c) {
         shade(c, fade);
         shade(c, floor);
         brand(c, 49, 45);
@@ -114,8 +133,12 @@ final class TuneCover extends TvCanvas {
         multiline(c, primary, 47, 263, 490, 43, fonts.strong, FROST, 2, 36);
         if (secondary != null) fit(c, secondary, 51, 317, 490, 18, fonts.regular, 0xffd5dfed);
         if (waiting) {
-            box(c, 51, 366, 152, 2.8f, 1.4f, 0x42ffffff);
-            box(c, 51 + 106 * phase, 366, 46, 2.8f, 1.4f, COOL);
+            float travel = phase * (1 - phase) * 4;
+            float length = 21 + 42 * travel, head = 51 + (152 - length) * phase;
+            box(c, 51, 366, 152, 3, 1.5f, 0x42ffffff);
+            box(c, head - 2, 364, length + 4, 7, 3.5f, 0x2685d9ff);
+            box(c, head, 366, length, 3, 1.5f, COOL);
+            box(c, head + length * .27f, 366, length * .46f, 2, 1, 0xaaffffff);
         }
         text(c, status, 51, waiting ? 392 : 370, waiting ? 14 : 17, fonts.regular, waiting ? 0xffccd6e4 : FROST);
         text(c, help, 51, 493, 13, fonts.regular, 0xffc7d0e0);

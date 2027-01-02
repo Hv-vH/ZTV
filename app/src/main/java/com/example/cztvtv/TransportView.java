@@ -7,14 +7,13 @@ import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Shader;
-import android.os.Build;
-import android.provider.Settings;
 import android.view.animation.LinearInterpolator;
 import java.util.List;
 
 import tv.ztv.core.ProgramGuide;
 import tv.ztv.core.ProgramGuideManager;
 import tv.ztv.core.PlaybackInfo;
+import tv.ztv.core.Spring;
 import tv.ztv.core.TransportCursor;
 import tv.ztv.core.TransportCursor.Action;
 import tv.ztv.core.TransportCursor.Area;
@@ -23,52 +22,64 @@ import tv.ztv.core.Tune;
 /** One continuous timeline, with actions below it and a separate quality selector. */
 @SuppressLint("ViewConstructor")
 final class TransportView extends TvCanvas {
-    private static final float LEFT = 47, RIGHT = 913, TRACK = 414;
-    private final LinearGradient dark = new LinearGradient(0,192,0,540,
-            new int[]{0x0005080e,0x9205080e,0xe805080e,0xfc05080e},
-            new float[]{0,.36f,.76f,1}, Shader.TileMode.CLAMP);
-    private final LinearGradient soft = new LinearGradient(0,315,0,540,
-            new int[]{0x0005080e,0xa305080e,0xe005080e,0xf505080e},
-            new float[]{0,.42f,.79f,1}, Shader.TileMode.CLAMP);
+    private static final float LEFT = 49, RIGHT = 911, TRACK = 412, ACTION_Y = 481;
+    private final LinearGradient dark = new LinearGradient(0,181,0,540,
+            new int[]{0x00040810,0x41050911,0xb3040a12,0xa5070e1a,0xb2040810},
+            new float[]{0,.15f,.37f,.62f,1}, Shader.TileMode.CLAMP);
+    private final LinearGradient soft = new LinearGradient(0,300,0,540,
+            new int[]{0x0005080e,0x9505080e,0xc505080e,0xdc05080e},
+            new float[]{0,.44f,.79f,1}, Shader.TileMode.CLAMP);
+    private final LinearGradient water = new LinearGradient(LEFT,0,RIGHT,0,0xff65c8ff,0xffaff0ff,Shader.TileMode.CLAMP);
     private final ProgramGuideManager manager;
-    private final ValueAnimator bounce = ValueAnimator.ofFloat(0, 1, -.16f, 0);
+    private final Runnable backdrop;
     private final ValueAnimator spin = ValueAnimator.ofFloat(0, 360);
-    private final ValueAnimator glide = ValueAnimator.ofFloat(0, 1);
     private final TransportCursor cursor = new TransportCursor();
+    private final Spring collision = motion.spring(24, .54, .035);
+    private final Spring rubber = motion.spring(20, .55, .036);
+    private final Spring thumb = motion.spring(33, .89, .04);
+    private final Spring captionX = motion.spring(27, .88, .05);
+    private final Spring captionWidth = motion.spring(32, .84, .05);
+    private final Spring lift = motion.spring(32, .86, .001);
+    private final Spring sheet = motion.spring(26, .91, .001);
+    private final Spring optionScroll = motion.spring(36, .90, .001);
+    private final Spring extent = motion.spring(28, .96, .001);
+    private final FocusLens buttons = new FocusLens(this);
+    private final FocusLens options = new FocusLens(this);
+    private final float[] positions = new float[4];
+    private final float[] widths = new float[4];
+    private final String[] sizes = new String[10];
     private Tune tune;
     private PlaybackInfo info = PlaybackInfo.EMPTY;
-    private String title, channel, start, end, size, choice, requested, clock, day, hint;
-    private float progress, live, thumb, from, offset, angle;
+    private String title, channel, start, end, size, choice, requested, clock, day, hint, caption;
+    private String timeRange, dimensions;
+    private float progress, live, angle, rowEnd, sheetX, sheetY, sheetHeight;
     private boolean controls, paused, seeking;
-    private int direction, collision;
+    private int direction;
     private long dayStart;
 
-    TransportView(Context context, Fonts fonts, ProgramGuideManager manager) {
+    TransportView(Context context, Fonts fonts, ProgramGuideManager manager, Runnable backdrop) {
         super(context, fonts);
+        this.backdrop = backdrop;
         this.manager = manager;
-        bounce.setInterpolator(new LinearInterpolator());
-        bounce.addUpdateListener(a -> {
-            offset = collision * 11f * (float) a.getAnimatedValue();
-            invalidate();
-        });
-        spin.setDuration(duration(760, 550));
         spin.setRepeatCount(ValueAnimator.INFINITE);
         spin.setInterpolator(new LinearInterpolator());
         spin.addUpdateListener(a -> {
             angle = (float) a.getAnimatedValue();
             invalidate();
         });
-        glide.setDuration(duration(150, 110));
-        glide.setInterpolator(EASE);
-        glide.addUpdateListener(a -> {
-            thumb = from + (progress - from) * (float) a.getAnimatedValue();
-            invalidate();
-        });
     }
 
     void show(Tune next, PlaybackInfo data, boolean user, boolean isPaused, String pending) {
+        boolean cold = getVisibility() != VISIBLE;
         controls = user;
         cursor.reset();
+        if (cold) {
+            extent.snap(user ? 1 : 0);
+            collision.snap(0);
+            rubber.snap(0);
+            sheet.snap(0);
+        }
+        extent.to(user ? 1 : 0);
         update(next, data, isPaused, pending);
         reveal();
     }
@@ -106,7 +117,8 @@ final class TransportView extends TvCanvas {
             start = "直播";
             end = "";
         }
-        if (!glide.isStarted()) thumb = progress;
+        timeRange = start + (end.isEmpty() ? "" : " – " + end);
+        dimensions = info.width > 0 ? info.width + " × " + info.height : "";
         size = data.height > 0 ? data.height + "p" : "";
         requested = data.selected;
         if (pending != null) {
@@ -115,6 +127,8 @@ final class TransportView extends TvCanvas {
         choice = requested.isEmpty() ? "画质" : (pending == null ? "画质  ·  " : "继续后  ·  ") + requested;
         hint = replay ? "左右快退快进   ·   OK " + (paused ? "继续" : "暂停")
                 : tune.channel.isCctv() && current >= 0 ? "向左回看   ·   向下选择" : "向下选择";
+        for (int i = 0; i < data.choices.size(); i++) sizes[i] = data.choices.get(i).size();
+        layoutControls(!open());
         describe();
         invalidate();
     }
@@ -123,44 +137,77 @@ final class TransportView extends TvCanvas {
         return Math.max(0, Math.min(1, (float) part / Math.max(1, duration)));
     }
 
-    private long duration(int normal, int minimum) {
-        // On fast TV animation scales a normal bounce can disappear in just a few frames.
-        float scale = Build.VERSION.SDK_INT >= 33 ? ValueAnimator.getDurationScale()
-                : Settings.Global.getFloat(getContext().getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
-        return Math.max(normal, Math.round(minimum / Math.max(scale, .15f)));
+    private void layoutControls(boolean snap) {
+        float x = LEFT;
+        for (int i = 0; i < cursor.count(); i++) {
+            positions[i] = x;
+            widths[i] = width(label(cursor.action(i)), 15, fonts.strong) + 60;
+            x += widths[i] + 11;
+        }
+        rowEnd = x;
+        int index = cursor.index();
+        buttons.place(positions[index], ACTION_Y, widths[index], 40, snap || lift.value() >= 1);
+        float emphasis = timeline() ? 1 : 0;
+        if (snap) lift.snap(emphasis);
+        else lift.to(emphasis);
+        layoutCaption(snap);
+        int count = info.choices.size();
+        if (count == 0) sheet.snap(0);
+        else {
+            int option = cursor.option();
+            int first = Math.max(0, Math.min(option - 3, count - 7));
+            int lastButton = cursor.count() - 1;
+            sheetHeight = Math.min(7, count) * 47 + 99;
+            sheetY = 453 - sheetHeight;
+            sheetX = Math.max(LEFT - 14, Math.min(RIGHT - 292, positions[lastButton] + widths[lastButton] / 2 - 146));
+            boolean opening = sheet.value() == 0;
+            if (opening) optionScroll.snap(first);
+            else optionScroll.to(first);
+            options.place(sheetX + 13, sheetY + 106 + (option - first) * 47, 266, 42, opening);
+            sheet.to(cursor.area() == Area.QUALITY ? 1 : 0);
+        }
+        if (open()) motion.start();
+    }
+
+    private void layoutCaption(boolean snap) {
+        caption = seeking ? (tune.isReplay() ? (direction < 0 ? "快退  " : "快进  ") : "直播  ") + clock : clock;
+        float w = width(caption, 14, fonts.strong) + 25;
+        float point = mix(LEFT, RIGHT, progress);
+        float middle = Math.max(LEFT + w / 2, Math.min(RIGHT - w / 2, point));
+        if (snap || !seeking && Math.abs(point - thumb.value()) > (RIGHT - LEFT) * .75f) {
+            thumb.snap(point);
+            captionX.snap(middle);
+            captionWidth.snap(w);
+        } else {
+            thumb.to(point);
+            captionX.to(middle);
+            captionWidth.to(w);
+        }
     }
 
     void bump(int sign) {
-        bounce.cancel();
-        collision = sign;
-        offset = 0;
-        if (motionAllowed()) {
-            bounce.setDuration(duration(292, 200));
-            bounce.start();
-        }
-        invalidate();
+        collision.kick(490 * sign, 520);
+        rubber.kick(246 * sign, 280);
+        motion.start();
     }
 
     /** Update immediately, even when the page is still handling the previous jump. */
     void seekTo(Tune next, int sign) {
-        float old = thumb;
-        glide.cancel();
-        bounce.cancel();
         direction = sign;
-        offset = 0;
         seeking = true;
         cursor.reset();
         update(next, info, paused && next.isReplay(), null);
-        if (motionAllowed()) {
-            if (!spin.isStarted()) spin.start();
-            from = old;
-            glide.start();
+        if (!spin.isStarted() && Motion.durationScale(getContext()) > 0) {
+            spin.setDuration(Motion.duration(getContext(), 760));
+            spin.start();
         }
     }
 
     void settled() {
         seeking = false;
         spin.cancel();
+        layoutCaption(false);
+        motion.start();
         invalidate();
     }
 
@@ -169,12 +216,8 @@ final class TransportView extends TvCanvas {
     }
 
     @Override void hide() {
-        glide.cancel();
         spin.cancel();
-        bounce.cancel();
-        controls = seeking = false;
-        offset = 0;
-        cursor.reset();
+        seeking = false;
         super.hide();
     }
 
@@ -203,17 +246,21 @@ final class TransportView extends TvCanvas {
         setContentDescription(title + (controls ? "  " + focus : ""));
     }
 
-    boolean controls() { return controls && isShown(); }
-    boolean choosingQuality() { return isShown() && cursor.area() == Area.QUALITY; }
+    boolean controls() { return controls && open(); }
+    boolean choosingQuality() { return open() && cursor.area() == Area.QUALITY; }
     boolean timeline() { return cursor.area() == Area.TIMELINE; }
     Action action() { return cursor.selected(); }
     String selectedId() { return info.choices.get(cursor.option()).id; }
 
     void move(boolean horizontal, int delta) {
+        Area area = cursor.area();
+        int index = cursor.index(), option = cursor.option();
         if (horizontal) cursor.horizontal(delta);
         else cursor.vertical(delta);
+        if (area == cursor.area() && index == cursor.index() && option == cursor.option()) edge(horizontal, delta);
+        layoutControls(false);
         describe();
-        focusMoved(true);
+        invalidate();
     }
 
     void quality(boolean visible) {
@@ -224,18 +271,69 @@ final class TransportView extends TvCanvas {
             }
             cursor.openQuality(current);
         } else cursor.closeQuality();
+        layoutControls(false);
         describe();
         invalidate();
     }
 
-    @Override void drawScreen(Canvas c) {
-        if (tune == null) return;
-        shade(c, controls ? dark : soft);
-        if (choosingQuality()) {
-            drawQuality(c);
+    @Override void transition(float amount) {
+        super.transition(amount);
+        backdrop.run();
+    }
+
+    void backdrop(PlaybackSurface surface) {
+        float expanded = unit(extent.value()), t = unit(sheet.value());
+        float visible = smooth(expanded) * smooth(presence.value() * 1.18f);
+        if (visible <= .01f) {
+            surface.clearBackdrop();
             return;
         }
-        float y = controls ? 308 : 410;
+        float shift = (1 - presence.value()) * 540 * .053f;
+        if (t > .4f) {
+            int source = cursor.count() - 1;
+            surface.backdrop(mix(positions[source], sheetX, t), shift + mix(ACTION_Y - 19, sheetY, t),
+                    mix(widths[source], 292, t), mix(38, sheetHeight, t), mix(19, 23, t),
+                    visible * smooth((t - .4f) / .55f));
+        } else {
+            surface.backdrop(27, 361 + shift + 76.5f * (1 - expanded), 906, 157, 27,
+                    visible * (1 - smooth(t / .4f)));
+        }
+    }
+
+    @Override void drawScreen(Canvas c) {
+        if (tune == null) return;
+        float expanded = unit(extent.value());
+        float panelAlpha = 1 - smooth(sheet.value() * 1.32f);
+        shade(c, soft, 1 - expanded);
+        shade(c, dark, expanded);
+        if (panelAlpha > 0) {
+            int save = c.save();
+            if (panelAlpha < 1) c.saveLayerAlpha(0, 225, 960, 540, Math.round(255 * panelAlpha));
+            drawHeading(c, mix(410, 290, expanded));
+            c.translate(0, 76.5f * (1 - expanded));
+            if (expanded > 0) {
+                int material = c.save();
+                if (expanded < 1) c.saveLayerAlpha(0, 337, 960, 540, Math.round(255 * smooth(expanded)));
+                glass.sheet(c, 27, 361, 906, 157, 27,
+                        1 - presence.value() + Glass.response(thumb.speed(), 440));
+                c.restoreToCount(material);
+            }
+            drawTimeline(c, expanded);
+            c.restoreToCount(save);
+        }
+        if (expanded > 0 && panelAlpha > 0) {
+            int save = c.save();
+            if (expanded < 1 || panelAlpha < 1) {
+                c.translate(0, (1 - expanded) * 96);
+                c.saveLayerAlpha(0, 426, 960, 540, Math.round(255 * smooth(expanded) * panelAlpha));
+            }
+            drawActions(c);
+            c.restoreToCount(save);
+        }
+        if (sheet.value() > 0 && !info.choices.isEmpty()) drawQuality(c);
+    }
+
+    private void drawHeading(Canvas c, float y) {
         if (paused) glyph(c, "pause", LEFT + 7, y, COOL);
         else if (tune.isReplay()) glyph(c, "replay", LEFT + 7, y, COOL);
         else signal(c, LEFT, y, COOL);
@@ -244,85 +342,132 @@ final class TransportView extends TvCanvas {
         if (tune.isReplay()) right(c, day, RIGHT, y, 14, fonts.regular, FROST);
         else right(c, size, RIGHT, y, 15, fonts.numeric, FROST);
         multiline(c, title, LEFT - 1, y + 39, RIGHT - LEFT, 27, fonts.strong, FROST, 2, 24);
-        if (!controls) {
-            text(c, start + (end.isEmpty() ? "" : " – " + end), LEFT, y + 78, 14, fonts.numeric, FROST);
-            box(c, 161, y + 77, 751, 3, 1.5f, 0x55ffffff);
-            box(c, 161, y + 77, 751 * progress, 3, 1.5f, COOL);
-            dot(c, 161 + 751 * progress, y + 78.5f, 3.2f, FROST);
-            return;
-        }
-        drawTimeline(c);
-        float x = LEFT;
+    }
+
+    private void drawActions(Canvas c) {
+        float t = unit(lift.value());
         for (int i = 0; i < cursor.count(); i++) {
-            Action a = cursor.action(i);
-            String label = label(a);
-            float w = width(label, 15, fonts.strong) + 60;
-            boolean on = !timeline() && i == cursor.index();
-            int ink = on ? DARK : FROST;
-            float bump = on ? 1.8f * (1f - focusProgress) : 0;
-            box(c, x, 463 + bump, w, 40, 11, on ? FROST : 0x992e3849);
-            glyph(c, icon(a), x + 23, 483 + bump, ink);
-            text(c, label, x + 41, 483 + bump, 15, fonts.strong, ink);
-            x += w + 10;
+            glass.button(c, positions[i], ACTION_Y - 20, widths[i], 40, 20);
         }
-        if (timeline() && x + width(hint, 13, fonts.regular) < RIGHT) {
-            right(c, hint, RIGHT, 483, 13, fonts.regular, MUTED);
+        buttonLabels(c, FROST);
+        if (t < 1) {
+            int save = c.save();
+            if (t > 0) {
+                c.saveLayerAlpha(22, 444, 937, 519, Math.round((1 - t) * 255));
+                c.translate(0, -7 * t);
+            }
+            buttons.draw(c, 21, 1 - .09f * t);
+            buttons.clip(c);
+            buttonLabels(c, DARK);
+            c.restoreToCount(save);
+        }
+        if (t > 0 && rowEnd + width(hint, 13, fonts.regular) < RIGHT) {
+            right(c, hint, RIGHT, ACTION_Y, 13, fonts.regular, opacity(MUTED, t));
         }
     }
 
-    private void drawTimeline(Canvas c) {
-        boolean on = timeline();
-        float length = RIGHT - LEFT, h = on ? 4 : 3;
-        float x = LEFT + length * thumb + offset;
-        box(c, LEFT, TRACK - h / 2, length, h, 2, 0x50ffffff);
-        if (tune.isReplay() && live < 1) {
-            box(c, LEFT, TRACK - h / 2, length * live, h, 2, 0x7192ddff);
-            dot(c, LEFT + length * live, TRACK, 3, COOL);
+    private void buttonLabels(Canvas c, int color) {
+        for (int i = 0; i < cursor.count(); i++) {
+            Action action = cursor.action(i);
+            float x = positions[i];
+            glyph(c, icon(action), x + 23, ACTION_Y, color);
+            text(c, label(action), x + 41, ACTION_Y, 15, fonts.strong, color);
         }
-        box(c, LEFT, TRACK - h / 2, Math.max(0, x - LEFT), h, 2, COOL);
-        if (on) {
-            float radius = 7f - Math.abs(offset) * .12f;
-            dot(c, x, TRACK, radius + 4, 0x4685d9ff);
-            dot(c, x, TRACK, radius, FROST);
-            if (seeking) {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeCap(Paint.Cap.ROUND);
-                paint.setStrokeWidth(2.1f);
-                paint.setColor(COOL);
-                c.drawArc(x - 11, TRACK - 11, x + 11, TRACK + 11, angle, 112, false, paint);
-                paint.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawTimeline(Canvas c, float expanded) {
+        float t = unit(lift.value()) * expanded;
+        float left = mix(161, LEFT, smooth(expanded));
+        float length = RIGHT - left, h = 3 + t;
+        float offset = Math.max(-12, Math.min(12, collision.value()));
+        float x = left + length * unit((thumb.value() - LEFT) / (RIGHT - LEFT)) + offset;
+        float tug = rubber.value() * .46f;
+        float begin = left + Math.min(0, tug);
+        float last = RIGHT + Math.max(0, tug);
+        box(c, begin, TRACK - h / 2, last - begin, h, 2, 0x59ffffff);
+        if (tune.isReplay() && live < 1) {
+            box(c, begin, TRACK - h / 2, length * live, h, 2, 0x6892ddff);
+            dot(c, left + length * live, TRACK, 3, COOL);
+        }
+        paint.setShader(water);
+        box(c, begin, TRACK - h / 2, Math.max(0, x - begin), h, 2, FROST);
+        paint.setShader(null);
+        float drift = Glass.response(thumb.speed(), 450);
+        float stretch = Math.abs(offset) * .20f + Math.abs(drift) * 2.5f;
+        float radius = (3.2f + .8f * expanded + 3 * t) * (1 - pressure.value() * .12f);
+        if (t > 0) {
+            float halo = radius + t * 4.5f + stretch;
+            dot(c, x, TRACK, halo + 2, 0x1785d9ff);
+            dot(c, x, TRACK, halo, 0x5285d9ff);
+        }
+        glass.lens(c, x - radius - stretch, TRACK - radius + stretch * .36f,
+                (radius + stretch) * 2, 2 * (radius - stretch * .36f), radius, drift);
+        if (seeking) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(2.1f);
+            paint.setColor(COOL);
+            c.drawArc(x - 12, TRACK - 12, x + 12, TRACK + 12, angle, 112, false, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        if (t > 0) {
+            float w = captionWidth.value();
+            float middle = Math.max(LEFT + w / 2, Math.min(RIGHT - w / 2, captionX.value())) + rubber.value();
+            float y = 384 - stretch * .8f + (1 - t) * 12 + edgeY.value() * .5f;
+            int save = c.save();
+            if (t < 1) {
+                c.saveLayerAlpha(30, 360, 930, 418, Math.round(255 * t));
+                c.scale(.74f + .26f * t, .74f + .26f * t, middle, y);
             }
-            String caption = seeking ? (tune.isReplay() ? (direction < 0 ? "快退  " : "快进  ") : "直播  ") + clock : clock;
-            float w = width(caption, 13, fonts.strong) + 21;
-            float middle = Math.max(LEFT + w / 2, Math.min(RIGHT - w / 2, x));
-            box(c, middle - w / 2, 378, w, 24, 7, seeking ? COOL : FROST);
-            center(c, caption, middle, 390, 13, fonts.strong, DARK);
-        } else dot(c, x, TRACK, 4, FROST);
-        text(c, start, LEFT, 437, 13, fonts.numeric, FROST);
-        right(c, end, RIGHT, 437, 13, fonts.numeric, FROST);
+            if (seeking) box(c, middle - w / 2, y - 13, w, 26, 13, COOL);
+            else glass.lens(c, middle - w / 2, y - 13, w, 26, 13, drift + offset * .07f);
+            glass.clip(c, middle - w / 2, y - 13, w, 26, 13);
+            center(c, caption, middle, y, 14, fonts.strong, DARK);
+            c.restoreToCount(save);
+        }
+        if (expanded < .42f) {
+            text(c, timeRange, LEFT, TRACK, 14, fonts.numeric, opacity(FROST, 1 - smooth(expanded / .42f)));
+        }
+        if (expanded > 0) {
+            int color = opacity(FROST, smooth(expanded));
+            text(c, start, LEFT, 436, 13, fonts.numeric, color);
+            right(c, end, RIGHT, 436, 13, fonts.numeric, color);
+        }
     }
 
     private void drawQuality(Canvas c) {
-        c.drawColor(0x51030810);
+        int anchor = cursor.count() - 1;
+        float t = smooth(sheet.value() * 1.32f);
+        int source = c.save();
+        if (t < 1) c.saveLayerAlpha(20, 440, 940, 524, Math.round(t * 255));
+        float x = positions[anchor], w = widths[anchor];
+        glass.lens(c, x, ACTION_Y - 20, w, 40, 20, 1 - t);
+        glyph(c, "quality", x + 23, ACTION_Y, DARK);
+        text(c, choice, x + 41, ACTION_Y, 15, fonts.strong, DARK);
+        c.restoreToCount(source);
+        int save = expand(c, sheet.value(), positions[anchor], ACTION_Y, widths[anchor],
+                sheetX, sheetY, 292, sheetHeight, false);
+        text(c, "播放画质", sheetX + 27, sheetY + 37, 21, fonts.strong, FROST);
+        right(c, size, sheetX + 266, sheetY + 38, 14, fonts.numeric, COOL);
+        text(c, paused ? "继续播放后切换" : "当前画面", sheetX + 27, sheetY + 66, 12, fonts.regular, MUTED);
+        right(c, dimensions, sheetX + 266, sheetY + 66, 13, fonts.numeric, MUTED);
+        c.clipRect(sheetX, sheetY + 81, sheetX + 292, sheetY + sheetHeight - 9);
+        qualityLabels(c, false);
+        options.draw(c, 14, 1, optionScroll.speed());
+        options.clip(c);
+        qualityLabels(c, true);
+        c.restoreToCount(save);
+    }
+
+    private void qualityLabels(Canvas c, boolean ink) {
         List<PlaybackInfo.Quality> list = info.choices;
-        int option = cursor.option();
-        int first = Math.max(0, Math.min(option - 3, list.size() - 7));
-        int rows = Math.min(7, list.size());
-        float y = 490 - rows * 47 - 99;
-        box(c, 620, y, 292, rows * 47 + 99, 20, SURFACE);
-        text(c, "播放画质", 647, y + 37, 21, fonts.strong, FROST);
-        right(c, size, 886, y + 38, 14, fonts.numeric, COOL);
-        text(c, paused ? "继续播放后切换" : "当前画面", 647, y + 66, 12, fonts.regular, MUTED);
-        right(c, info.width + " × " + info.height, 886, y + 66, 13, fonts.numeric, MUTED);
-        for (int i = 0; i < rows; i++) {
-            int j = first + i;
-            PlaybackInfo.Quality q = list.get(j);
-            float row = y + 106 + i * 47;
-            boolean on = j == option;
-            if (on) box(c, 633, row - 21, 266, 42, 10, FROST);
-            text(c, q.label, 649, row, 16, fonts.strong, on ? DARK : FROST);
-            text(c, q.size(), 714, row, 13, fonts.regular, on ? DARK_MUTED : MUTED);
-            if (requested.equals(q.label)) glyph(c, "check", 873, row, on ? DARK : COOL);
+        for (int i = 0; i < list.size(); i++) {
+            float y = sheetY + 106 + (i - optionScroll.value()) * 47;
+            if (y < sheetY + 60 || y > sheetY + sheetHeight + 12) continue;
+            PlaybackInfo.Quality q = list.get(i);
+            fit(c, q.label, sheetX + 29, y, 123, 16, fonts.strong, ink ? DARK : FROST);
+            right(c, sizes[i], sheetX + 222, y, 13, fonts.regular, ink ? DARK_MUTED : MUTED);
+            if (requested.equals(q.label)) glyph(c, "check", sheetX + 253, y, ink ? DARK : COOL);
         }
     }
 }

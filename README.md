@@ -4,7 +4,7 @@
 
 <h1 align="center">Velune</h1>
 <p align="center"><strong>打开就看直播，错过的节目往上找。</strong></p>
-<p align="center">Android TV · Google TV　 /　 30 个频道　 /　 1.0.0</p>
+<p align="center">Android TV · Google TV　 /　 30 个频道　 /　 正式版 1.0.0</p>
 <p align="center">
   <a href="https://github.com/Hv-vH/ZTV/releases/download/v1.0.0/Velune-1.0.0.apk"><strong>下载正式版 APK</strong></a>　·　
   <a href="#开始观看">开始观看</a>　·　
@@ -17,6 +17,8 @@
 ![电视实机上的央视节目单，左侧选台，右侧浏览时段，右上保留当前画面](docs/images/guide.jpg)
 
 Velune 原名「新蓝 TV」，把[浙江广电](https://www.cztv.com/liveTV/106)和[央视网](https://tv.cctv.com/live/index.shtml)的直播与节目单放在一起。打开应用，直接回到上次成功播放的频道。按菜单键，画面缩到右上角，浏览其他频道时声音和画面继续播放。
+
+> **1.1 开发预览**　当前分支加入连续缩放、可中途折返的遥控器焦点和随画面变化的玻璃面板。查看[新版界面与动效](docs/UI_DESIGN.md)和[测量结果](docs/PERFORMANCE.md)。上方下载链接仍指向 1.0.0 正式版。
 
 | 观看方式 | 浙江 · 01–10 | 央视 · 11–30 |
 | --- | --- | --- |

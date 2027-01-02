@@ -28,9 +28,11 @@ class TvChecks(unittest.TestCase):
         log = """
         D VeluneMenu: open bindUs=3050
         D VeluneMenu: keyToDrawMs=20
+        D VeluneMenu: travelMs=30 reveal90Ms=186
         D OtherMenu: open bindUs=99999
         D VeluneMenu: open bindUs=400
         D VeluneMenu: keyToDrawMs=10
+        D VeluneMenu: travelMs=18 reveal90Ms=158
         D VeluneMenu: open bindUs=380
         D VeluneMenu: keyToDrawMs=11
         """
@@ -47,6 +49,9 @@ class TvChecks(unittest.TestCase):
         self.assertEqual(3050, data["firstBindUs"])
         self.assertEqual(400, data["medianBindUs"])
         self.assertEqual(11, data["medianKeyToDrawMs"])
+        self.assertEqual(2, data["reveals"])
+        self.assertEqual(24, data["medianFirstTravelMs"])
+        self.assertEqual(172, data["medianReveal90Ms"])
         self.assertEqual({"pssKiB": 137201, "views": 13, "webViews": 1}, data["before"])
         self.assertIsNone(data["after"]["views"])
         self.assertEqual((700, 0, 7), (data["frames"], data["janky"], data["p99Ms"]))
@@ -55,6 +60,8 @@ class TvChecks(unittest.TestCase):
         report = tv_smoke.measurements("", "WebViews: 1", "", "")
         self.assertIsNone(report["medianBindUs"])
         self.assertIsNone(report["medianKeyToDrawMs"])
+        self.assertIsNone(report["medianFirstTravelMs"])
+        self.assertIsNone(report["medianReveal90Ms"])
         self.assertIsNone(report["janky"])
         self.assertIsNone(report["before"]["views"])
 

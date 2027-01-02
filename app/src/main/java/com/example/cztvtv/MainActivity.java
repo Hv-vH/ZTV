@@ -85,16 +85,16 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
         root.setFocusable(true);
         root.setFocusableInTouchMode(true);
         TvCanvas.Fonts fonts = new TvCanvas.Fonts(this);
-        viewingStage = new ViewingStage(this, fonts);
+        viewingStage = new ViewingStage(this, fonts, this::backdrop);
         cover = viewingStage.cover;
-        menu = new GuideView(this, fonts, schedules, availability);
-        panel = new TransportView(this, fonts, schedules);
+        menu = new GuideView(this, fonts, schedules, availability, viewingStage);
+        panel = new TransportView(this, fonts, schedules, this::backdrop);
         root.addView(viewingStage);
         root.addView(panel);
         root.addView(menu);
         numberView = new NumberView(this, fonts);
         root.addView(numberView);
-        exit = new ExitView(this, fonts);
+        exit = new ExitView(this, fonts, this::backdrop);
         root.addView(exit);
         player = new PlaybackDeck(viewingStage.surface, this);
         setContentView(root);
@@ -156,14 +156,15 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
         ui.removeCallbacks(hidePanel);
         if (!tuning && player.current() != null) target = player.resumable();
         player.suspend();
-        viewingStage.preview(false);
         cancelNumber();
-        exit.hide();
+        exit.dismissNow();
+        numberView.dismissNow();
         seeking = false;
         browsePending = false;
-        menu.hide();
-        panel.hide();
-        cover.hide();
+        menu.dismissNow();
+        panel.dismissNow();
+        cover.dismissNow();
+        viewingStage.surface.clearBackdrop();
         super.onPause();
     }
 
@@ -209,7 +210,16 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
     }
 
     private void showCover() {
-        cover.show(target, stage, schedules.currentTitle(target.channel.code), active && !menu.isShown());
+        cover.show(target, stage, schedules.currentTitle(target.channel.code), active && !menu.open());
+        backdrop();
+    }
+
+    private void backdrop() {
+        if (!active) return;
+        PlaybackSurface surface = viewingStage.surface;
+        if (cover.open() || menu.open() || viewingStage.inPreview()) surface.clearBackdrop();
+        else if (exit.presence.value() > .1f) exit.backdrop(surface);
+        else panel.backdrop(surface);
     }
 
     @Override public void onStage(Stage next) {
@@ -219,25 +229,26 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
         if (next == Stage.PLAYING || next == Stage.RESTRICTED) {
             availability.update(target, next == Stage.RESTRICTED, System.currentTimeMillis());
         }
-        if (menu.isShown()) {
+        if (menu.open()) {
             menu.watch(displayed(), next);
-            menu.update(false);
+            menu.update();
         }
         if (next == Stage.PLAYING || next == Stage.PAUSED) {
-            boolean first = cover.getVisibility() == View.VISIBLE;
+            boolean first = cover.open();
             if (BuildConfig.DEBUG && first) {
                 menu.measure("VeluneHost", "firstFrameMs=" + (SystemClock.elapsedRealtime() - selectedAt));
             }
             boolean jumped = seeking;
             seeking = false;
             cover.hide();
-            if (jumped && panel.isShown()) {
+            backdrop();
+            if (jumped && panel.open()) {
                 panel.settled();
                 deferHide();
             }
             if (first) {
                 getPreferences(MODE_PRIVATE).edit().putString("channel", target.channel.code).apply();
-                if (!menu.isShown() && !exit.isShown()) showPanel(false);
+                if (!menu.open() && !exit.open()) showPanel(false);
             }
             if (panel.controls()) showPanelUpdate();
         } else if (!seeking || player.failed()) {
@@ -256,7 +267,7 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
                 return;
             }
         }
-        if (panel.isShown()) showPanelUpdate();
+        if (panel.open()) showPanelUpdate();
     }
 
     private void dataChanged() {
@@ -274,19 +285,19 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
             tune(target, 0);
             return;
         }
-        if (menu.isShown()) {
+        if (menu.open()) {
             menu.watch(displayed(), stage);
-            menu.update(false);
+            menu.update();
             if (!browsePending) requestSelected();
-        } else if (cover.isShown()) showCover();
-        else if (panel.isShown() && !seeking) showPanelUpdate();
+        } else if (cover.open()) showCover();
+        else if (panel.open() && !seeking) showPanelUpdate();
         ui.removeCallbacks(updateGuide);
         ui.postDelayed(updateGuide, schedules.nextUpdateDelay());
     }
 
     private void requestSelected() {
         browsePending = false;
-        if (!active || !menu.isShown()) return;
+        if (!active || !menu.open()) return;
         GuideCursor cursor = menu.cursor;
         player.highlight(cursor.browsingChannels() ? cursor.channel() : null);
         schedules.refreshGuide(cursor.channel().code, cursor.daysAgo(), false);
@@ -297,8 +308,8 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
         long started = SystemClock.elapsedRealtimeNanos();
         hidePanel();
         cover.animateMotion(false);
-        viewingStage.preview(true);
         menu.show(displayed(), stage, eventTime);
+        backdrop();
         requestSelected();
         if (BuildConfig.DEBUG) {
             menu.measure("VeluneMenu", "open bindUs=" + (SystemClock.elapsedRealtimeNanos() - started) / 1000);
@@ -310,38 +321,37 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
         ui.removeCallbacks(browse);
         browsePending = false;
         menu.hide();
-        viewingStage.preview(false);
         root.requestFocus();
         cover.animateMotion(active);
     }
 
-    private void moveFocus(boolean horizontal, int delta, boolean smooth) {
+    private void moveFocus(boolean horizontal, int delta) {
         GuideCursor cursor = menu.cursor;
         int previous = cursor.index();
-        if (horizontal) cursor.horizontal(delta);
-        else cursor.vertical(delta);
+        menu.move(horizontal, delta);
         if (previous != cursor.index()) {
             player.highlight(null);
             ui.removeCallbacks(browse);
             browsePending = true;
             ui.postDelayed(browse, 120);
         }
-        menu.update(smooth);
     }
 
     private void confirmGuide() {
+        menu.press();
         GuideCursor cursor = menu.cursor;
         if (cursor.confirmControl()) {
             requestSelected();
-            menu.update(false);
+            menu.update();
         } else if (cursor.area() == GuideCursor.Area.REFRESH) {
+            menu.refreshPressed();
             if (cursor.daysAgo() == 0) schedules.refresh(cursor.channel().code, true);
             else schedules.refreshGuide(cursor.channel().code, cursor.daysAgo(), true);
-            menu.update(false);
+            menu.update();
         } else {
             if (cursor.emptyProgramSelection()) {
                 schedules.refreshGuide(cursor.channel().code, cursor.daysAgo(), true);
-                menu.update(false);
+                menu.update();
                 return;
             }
             Tune selection = cursor.selection(System.currentTimeMillis());
@@ -351,7 +361,7 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
     }
 
     private void showPanel(boolean controls) {
-        if ((!seeking && (tuning || !player.playing())) || menu.isShown() || exit.isShown()) return;
+        if ((!seeking && (tuning || !player.playing())) || menu.open() || exit.open()) return;
         panel.show(displayed(), player.info(), controls, seeking ? stayPaused && target.isReplay() : player.paused(),
                 player.deferredQuality());
         if (controls && seeking) panel.seekTo(target, seekDirection);
@@ -372,10 +382,11 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
     private void hidePanel() {
         ui.removeCallbacks(hidePanel);
         panel.hide();
-        if (!menu.isShown() && !exit.isShown()) root.requestFocus();
+        if (!menu.open() && !exit.open()) root.requestFocus();
     }
 
     private void confirmPanel(long eventTime) {
+        panel.press();
         if (panel.choosingQuality()) {
             if (seeking) return;
             player.select(panel.selectedId());
@@ -451,6 +462,7 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
                 exit.select(code == KEYCODE_DPAD_RIGHT);
                 break;
             case KEYCODE_DPAD_CENTER: case KEYCODE_ENTER: case KEYCODE_NUMPAD_ENTER:
+                exit.press();
                 if (exit.exits()) finishAndRemoveTask();
                 else dismissExit();
                 break;
@@ -471,7 +483,7 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
     private void selectNumber(Channel channel) {
         cancelNumber();
         if (channel == null) return;
-        if (menu.isShown()) closeGuide();
+        if (menu.open()) closeGuide();
         Tune live = Tune.live(channel);
         if (!live.sameProgram(target) || player.failed()) tune(live, 0);
         else showPanel(false);
@@ -484,11 +496,11 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
     }
 
     private void back() {
-        if (exit.isShown()) dismissExit();
+        if (exit.open()) dismissExit();
         else if (number.active()) cancelNumber();
-        else if (menu.isShown()) {
+        else if (menu.open()) {
             if (!menu.cursor.back()) closeGuide();
-            else menu.update(false);
+            else menu.update();
         } else if (panel.choosingQuality()) {
             panel.quality(false);
             deferHide();
@@ -509,7 +521,7 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
         boolean down = event.getAction() == ACTION_DOWN;
         boolean press = down && event.getRepeatCount() == 0;
         if (!active) return super.dispatchKeyEvent(event);
-        if (exit.isShown() && code != KEYCODE_VOLUME_UP && code != KEYCODE_VOLUME_DOWN
+        if (exit.open() && code != KEYCODE_VOLUME_UP && code != KEYCODE_VOLUME_DOWN
                 && code != KEYCODE_VOLUME_MUTE) {
             return exitKey(code, press) || super.dispatchKeyEvent(event);
         }
@@ -543,21 +555,21 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
                 return true;
             case KEYCODE_MENU: case KEYCODE_GUIDE:
                 if (press) {
-                    if (menu.isShown()) closeGuide();
+                    if (menu.open()) closeGuide();
                     else openGuide(event.getEventTime());
                 }
                 return true;
             case KEYCODE_PAGE_UP: case KEYCODE_PAGE_DOWN:
                 if (press) {
-                    if (!menu.isShown()) openGuide(event.getEventTime());
+                    if (!menu.open()) openGuide(event.getEventTime());
                     menu.cursor.jumpToNetwork(code == KEYCODE_PAGE_DOWN);
                     requestSelected();
-                    menu.update(false);
+                    menu.update();
                 }
                 return true;
             case KEYCODE_DPAD_CENTER: case KEYCODE_ENTER: case KEYCODE_NUMPAD_ENTER:
                 if (press) {
-                    if (menu.isShown()) confirmGuide();
+                    if (menu.open()) confirmGuide();
                     else if (!tuning && player.failed()) tune(target, 0);
                     else if (panel.controls()) confirmPanel(event.getEventTime());
                     else if (seeking || stage == Stage.PLAYING || stage == Stage.PAUSED) showPanel(true);
@@ -567,8 +579,8 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
             case KEYCODE_DPAD_LEFT: case KEYCODE_DPAD_RIGHT:
                 if (down) {
                     int delta = code == KEYCODE_DPAD_LEFT ? -1 : 1;
-                    if (menu.isShown()) {
-                        if (press) moveFocus(true, delta, true);
+                    if (menu.open()) {
+                        if (press) moveFocus(true, delta);
                     } else if (panel.controls() && !panel.timeline()) {
                         if (press) panel.move(true, delta);
                         deferHide();
@@ -582,13 +594,13 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
             case KEYCODE_CHANNEL_UP: case KEYCODE_CHANNEL_DOWN:
                 if (down) {
                     int delta = code == KEYCODE_DPAD_UP || code == KEYCODE_CHANNEL_UP ? -1 : 1;
-                    if (menu.isShown() && (code == KEYCODE_CHANNEL_UP || code == KEYCODE_CHANNEL_DOWN)) {
+                    if (menu.open() && (code == KEYCODE_CHANNEL_UP || code == KEYCODE_CHANNEL_DOWN)) {
                         if (press) {
                             menu.cursor.jumpToNetwork(!menu.cursor.channel().isCctv());
                             requestSelected();
-                            menu.update(false);
+                            menu.update();
                         }
-                    } else if (menu.isShown()) moveFocus(false, delta, press);
+                    } else if (menu.open()) moveFocus(false, delta);
                     else if (panel.controls() && (code == KEYCODE_DPAD_UP || code == KEYCODE_DPAD_DOWN)) {
                         if (press || panel.choosingQuality()) panel.move(false, delta);
                         deferHide();
@@ -596,7 +608,7 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
                 }
                 return true;
             case KEYCODE_MEDIA_PLAY_PAUSE: case KEYCODE_MEDIA_PLAY: case KEYCODE_MEDIA_PAUSE:
-                if (press && !menu.isShown() && target.isReplay() && (seeking || !tuning && player.playing())) {
+                if (press && !menu.open() && target.isReplay() && (seeking || !tuning && player.playing())) {
                     boolean paused = seeking ? stayPaused : player.paused();
                     if (code == KEYCODE_MEDIA_PLAY_PAUSE || (code == KEYCODE_MEDIA_PLAY) == paused) {
                         togglePause();
@@ -605,7 +617,7 @@ public final class MainActivity extends Activity implements WebPlayer.Listener {
                 }
                 return true;
             case KEYCODE_MEDIA_FAST_FORWARD: case KEYCODE_MEDIA_REWIND:
-                if (press && !menu.isShown() && !panel.choosingQuality()) {
+                if (press && !menu.open() && !panel.choosingQuality()) {
                     if (panel.controls() && !panel.timeline()) panel.move(false, -1);
                     seek(code == KEYCODE_MEDIA_REWIND ? -1 : 1);
                 }

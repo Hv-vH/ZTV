@@ -83,10 +83,18 @@ flowchart LR
 
 [ViewingStage](../app/src/main/java/com/example/cztvtv/ViewingStage.java) 将同一个播放区域缩放到预览窗口。节目菜单用 [GuideView](../app/src/main/java/com/example/cztvtv/GuideView.java) 绘制两列各五行，控制栏与画质列表共用 [TransportView](../app/src/main/java/com/example/cztvtv/TransportView.java)。[TransportCursor](../core/src/main/java/tv/ztv/core/TransportCursor.java) 区分播放点、操作区和画质列表。[ExitView](../app/src/main/java/com/example/cztvtv/ExitView.java) 拦截退出前的确认操作。单个画布不会为每个节目标记独立的 Android View。布局与动效见[界面规范](UI_DESIGN.md)。
 
+### 动效与视频合成
+
+- [TvCanvas](../app/src/main/java/com/example/cztvtv/TvCanvas.java) 的 `open()` 表示是否接收按键。面板关闭后立即交还输入，尾帧结束再设为 `GONE`。退到后台和视图分离时，`dismissNow()` 直接结束所有运动。
+- [Motion](../app/src/main/java/com/example/cztvtv/Motion.java) 只在属性变化期间向 Choreographer 请求下一帧。同一面板共用时间戳。[Spring](../core/src/main/java/tv/ztv/core/Spring.java) 用真实帧间隔求解临界阻尼或欠阻尼运动，改变目标保留速度，边界冲量设上限。动画倍率为零时直接就位。为保留按压反馈，非零倍率最低按 0.82 倍处理，不写系统设置。
+- [FocusLens](../app/src/main/java/com/example/cztvtv/FocusLens.java) 用当前位置、速度和按压量计算焦点矩形，再在相同的圆角裁剪范围内绘制深色文字。[Glass](../app/src/main/java/com/example/cztvtv/Glass.java) 复用着色器和变换矩阵。控件文字保持清晰。
+- [PlaybackSurface](../app/src/main/java/com/example/cztvtv/PlaybackSurface.java) 在硬件加速且 API ≥ 29 时复用窗口内的 [RenderNode](https://developer.android.com/reference/android/graphics/RenderNode) 绘制指令，分级缩小并在面板内放大，周边和中心采用不同倍率。API ≥ 31 再应用 [RenderEffect](https://developer.android.com/reference/android/graphics/RenderEffect) 的模糊。较早的系统或软件画布使用半透明材质。应用无需读取视频像素或请求录屏权限。
+- 全屏净画面、加载页和节目单预览绕过视频虚化。控件收起后丢弃中间显示列表，视频尺寸变化时重新记录采样变换。加载页始终等宿主确认首帧后才撤下。
+
 ## 验证与维护
 
 - 纯 JVM 测试覆盖节目时间、频道、日期切换、焦点边界、数字键、回看、画质与看门狗。节点和事件替身测试覆盖页面变动、旧帧、切换和错误。Python 测试验证测试工具与交付检查。
-- [Android TV 工作流](../.github/workflows/android.yml) 以只读仓库权限构建全部变体，保留测试与 Lint 报告七天。签名只在维护者本机完成。
+- [Android TV 工作流](../.github/workflows/android.yml) 以只读仓库权限构建全部变体和实机测试 APK，保留测试与 Lint 报告七天。设备验收由维护者在[空闲电视上单独运行](PERFORMANCE.md#复现实机交互检查)。签名只在维护者本机完成。
 - 页面结构发生变化时，先核对官网实际行为，再调整适配器和测试。请勿把完整网页、播放地址、会话凭据或带个人信息的日志加入仓库。
 - 目录与协作入口参考了 [Jellyfin for Android TV](https://github.com/jellyfin/jellyfin-androidtv) 和 [Now in Android](https://github.com/android/nowinandroid) 的组织方式。本项目只有应用和领域逻辑两个构建模块。
 

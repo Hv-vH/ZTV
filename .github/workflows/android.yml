@@ -46,7 +46,7 @@ jobs:
       - name: Test the core and build all variants without publishing credentials
         run: |
           ./gradlew --no-daemon --stacktrace :core:test :app:lintDebug :app:lintRelease :app:lintPreview \
-            :app:assembleDebug :app:assemblePreview :app:assembleRelease
+            :app:assembleDebug :app:assembleDebugAndroidTest :app:assemblePreview :app:assembleRelease
       - name: Keep test and lint reports
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
